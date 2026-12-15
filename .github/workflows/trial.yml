@@ -1,0 +1,41 @@
+name: trial
+
+# The trial of the BUILT apps, before a first release. Started by hand (Actions tab, "Run workflow") or by
+# a push to the branch dev-trial; not on every test push, since it builds both apps (about 15 minutes).
+# Builds the app on a Mac (Apple chip) and on Windows, runs its own check, packs it exactly as a release
+# does, then does the app's real replace-and-restart on a made-up old copy: the unpacked zip replaces the
+# old copy through the same helper a person's update uses, the old copy is kept, the new app starts again.
+# Nothing is released from here.
+on:
+  workflow_dispatch:
+  push:
+    branches: [dev-trial]
+
+permissions:
+  contents: read
+
+jobs:
+  trial:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install -r requirements-dev.txt -r requirements-build.txt psutil
+      - name: Windows window part
+        if: runner.os == 'Windows'
+        run: python -m pip install pythonnet
+      - run: python -m PyInstaller pyinstaller_corpus.spec --noconfirm --clean
+      - name: Sign the Mac app (ad hoc)
+        if: runner.os == 'macOS'
+        run: codesign --deep --force -s - dist/Corpus.app
+      - run: python scripts/release_steps.py check-built
+      - run: python scripts/release_steps.py pack
+      - name: Replace an old copy and restart
+        run: python scripts/release_steps.py trial

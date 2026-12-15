@@ -1,0 +1,115 @@
+name: Release
+
+# Runs when a version tag (v0.5.0, ...) is pushed. On a Mac with an Apple chip and on Windows: install
+# the pinned tools, run the whole test suite, build the app, run the BUILT app's own check, pack it
+# under the names and layout the app's updater expects (scripts/release_steps.py), and attach the zip and
+# its .sha256 to a DRAFT release. One small job ("draft") makes the draft; the builds only upload to it.
+# The last job ("publish") runs only when the draft and BOTH builds succeeded and the release holds all
+# four files; otherwise the release stays a draft (the app's update check only sees published releases).
+# Permissions are set here, once, and never in a called workflow (a called workflow's own permissions
+# stopped it from attaching files before).
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  draft:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Make the draft release, or reuse the one for this tag
+        run: |
+          if gh release list --limit 200 --json tagName --jq '.[].tagName' | grep -Fxq "$TAG"; then
+            echo "A release for $TAG exists; reusing it."
+          else
+            awk -v v="${TAG#v}" '/^## /{p = ($2 == v); next} p' CHANGELOG.md > notes.md
+            test -s notes.md || { echo "CHANGELOG.md has no section for ${TAG#v}"; exit 1; }
+            gh release create "$TAG" --draft --title "Corpus ${TAG#v}" --notes-file notes.md
+          fi
+
+  build:
+    needs: draft
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: The tag must match the version inside the program
+        shell: bash
+        run: |
+          version="$(python -c "exec(open('python/_version.py').read()); print(__version__)")"
+          test "v$version" = "$TAG" || { echo "Tag $TAG but the program says version $version"; exit 1; }
+      - run: python -m pip install -r requirements-dev.txt -r requirements-build.txt
+      - name: Windows window part
+        if: runner.os == 'Windows'
+        run: python -m pip install pythonnet
+      - name: Tests (the whole suite)
+        shell: bash
+        run: python -X faulthandler -m pytest tests/ -q -rf 2>&1 | tee tests.log
+      # Read back later without signing in (tools/ci_status.py): one annotation per failing test.
+      - name: Name the failing tests
+        if: failure()
+        shell: bash
+        run: grep -E '^FAILED|^ERROR|Fatal Python error' tests.log | head -20 | sed 's/^/::error title=Failing test::/' || true
+      - name: Front-end tests
+        run: node --test tests/src/*.test.js
+      - name: Build the app
+        run: python -m PyInstaller pyinstaller_corpus.spec --noconfirm --clean
+      - name: Sign the Mac app (ad hoc)
+        if: runner.os == 'macOS'
+        run: |
+          codesign --deep --force -s - dist/Corpus.app
+          codesign --verify --deep --strict dist/Corpus.app
+      - name: Test the built app
+        run: python scripts/release_steps.py check-built
+      - name: Pack, then unpack and check the pack as the updater does
+        run: python scripts/release_steps.py pack
+      - name: Attach to the draft release
+        shell: bash
+        run: gh release upload "$TAG" dist/release/Corpus-v* --clobber --repo "$GITHUB_REPOSITORY"
+
+  publish:
+    needs: [draft, build]   # no "if:": runs only when the draft job and both builds succeeded
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ github.ref_name }}
+    steps:
+      - name: Publish the release when it holds every file
+        run: |
+          release="$(gh api "repos/$GH_REPO/releases?per_page=100" | jq -c --arg tag "$TAG" '[.[] | select(.tag_name == $tag)][0]')"
+          test "$release" != "null" || { echo "No release for $TAG"; exit 1; }
+          names="$(echo "$release" | jq -r '.assets[].name')"
+          v="${TAG#v}"
+          for file in "Corpus-v$v.zip" "Corpus-v$v.zip.sha256" "Corpus-v$v-windows.zip" "Corpus-v$v-windows.zip.sha256"; do
+            echo "$names" | grep -Fxq "$file" || { echo "The release lacks $file; it stays a draft."; exit 1; }
+          done
+          if [ "$(echo "$release" | jq -r '.draft')" = "false" ]; then echo "Already published."; exit 0; fi
+          gh release edit "$TAG" --draft=false --latest
+          echo "Published $TAG."

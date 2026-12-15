@@ -1,0 +1,323 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Corpus</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div id="window-notice" class="window-notice" hidden></div>
+  <!-- New versions of Corpus (updates.js). In the page flow: it pushes the
+       rest down and never lies over anything. -->
+  <div id="update-bar" class="update-bar" role="status" aria-live="polite" hidden></div>
+  <header class="topbar">
+    <div class="brand">Corpus</div>
+    <div class="navarrows">
+      <button id="btn-back" class="btn navarrow" disabled aria-label="Back">&#8592; Back</button>
+      <button id="btn-fwd"  class="btn navarrow" disabled aria-label="Forward">Forward &#8594;</button>
+    </div>
+    <!-- Grouped by what the tabs are for (2026-10-29): your library, where
+         it comes from, your own writing, and experiments. Each group is
+         its own pill (.tab-group). -->
+    <!-- Arrows for tabs that are out of view; greyed at each end (window-fit.js). -->
+    <button id="tabs-left" class="btn tabs-arrow" aria-label="Show tabs to the left" disabled>&#8249;</button>
+    <nav class="tabs" id="tabs">
+      <div class="tab-group" aria-label="Library">
+        <button class="tab active" data-tab="papers">Papers</button>
+        <button class="tab"        data-tab="documents">Documents</button>
+      </div>
+      <div class="tab-group" aria-label="Sources">
+        <button class="tab"        data-tab="authors">Authors</button>
+        <button class="tab"        data-tab="institutions">Institutions</button>
+        <button class="tab"        data-tab="journals">Journals</button>
+      </div>
+      <div class="tab-group" aria-label="Writing">
+        <button class="tab"        data-tab="notes">Notes</button>
+        <button class="tab"        data-tab="projects">Projects</button>
+      </div>
+      <!-- Dev only. Hidden in markup and revealed by _loadDevOnly() only
+           when /api/config reports dev_mode, so a shipped build can never
+           show it — its code lives in src/dev_only/, which is stripped.
+           Each experiment gets its own tab here. -->
+      <div class="tab-group tab-group-experimental" aria-label="Experimental" data-dev-only hidden>
+        <button class="tab"        data-tab="testing" data-dev-only hidden>Text extractor</button>
+        <button class="tab"        data-tab="graph" data-dev-only hidden>Graph</button>
+        <button class="tab"        data-tab="exploration" data-dev-only hidden>Exploration</button>
+        <button class="tab"        data-tab="classification" data-dev-only hidden>Classification learning</button>
+      </div>
+    </nav>
+    <button id="tabs-right" class="btn tabs-arrow" aria-label="Show tabs to the right" disabled>&#8250;</button>
+    <div class="spacer"></div>
+    <button id="btn-add"      class="btn primary" disabled>Add PDFs…</button>
+    <button id="btn-scan"     class="btn"          disabled>Scan</button>
+    <button id="btn-new-note" class="btn primary" hidden>New note</button>
+    <button id="btn-new-project" class="btn primary" hidden>New project</button>
+    <button id="btn-add-document" class="btn primary" hidden>Add document…</button>
+    <button id="btn-settings" class="btn">Settings</button>
+  </header>
+
+  <input type="file" id="pdf-picker" accept=".pdf" multiple hidden>
+  <input type="file" id="document-picker" accept=".pdf" hidden>
+
+  <!-- Live progress for whichever long job the server is running.
+       Sits under the header so it is visible from every tab — a scan
+       started on Papers keeps reporting while the user browses Notes. -->
+  <div class="job-progress" id="job-progress" hidden></div>
+
+  <main class="layout" data-mode="papers">
+    <aside class="sidebar">
+      <div class="sidebar-header">
+        <input type="search" id="filter"              placeholder="Filter papers…"       disabled>
+        <input type="search" id="author-filter"       placeholder="Filter authors…"      disabled hidden>
+        <input type="search" id="institution-filter"  placeholder="Filter institutions…" disabled hidden>
+        <input type="search" id="journal-filter"      placeholder="Filter journals…"     disabled hidden>
+        <input type="search" id="note-filter"         placeholder="Filter notes…"        hidden>
+        <input type="search" id="project-filter"      placeholder="Filter projects…"     hidden>
+        <input type="search" id="document-filter"     placeholder="Filter documents…"    hidden>
+        <input type="search" id="testing-filter"      placeholder="Filter features…"     hidden>
+        <input type="search" id="graph-filter"        placeholder="Find a paper…"        hidden>
+        <input type="search" id="exploration-filter"  placeholder="Filter recommendations…" hidden>
+        <input type="search" id="classification-filter" placeholder="Filter views…"    hidden>
+      </div>
+      <div class="sidebar-sort" id="papers-sort-wrap">
+        <label class="sidebar-sort-label" for="papers-sort-field">Sort by</label>
+        <!-- Options filled from MODES (app.js), shared with the note link picker. -->
+        <select id="papers-sort-field" class="sidebar-sort-field"></select>
+        <button id="papers-sort-dir" class="sidebar-sort-dir" data-dir="asc"
+                title="Toggle sort direction" aria-label="Sort direction">↑</button>
+      </div>
+      <ol class="papers-list"       id="papers-list"></ol>
+      <ol class="authors-list"      id="authors-list"      hidden></ol>
+      <ol class="institutions-list" id="institutions-list" hidden></ol>
+      <ol class="journals-list"     id="journals-list"     hidden></ol>
+      <ol class="notes-list"        id="notes-list"        hidden></ol>
+      <ol class="projects-list"     id="projects-list"     hidden></ol>
+      <ol class="papers-list documents-list" id="documents-list" hidden></ol>
+      <ol class="testing-list"      id="testing-list"      hidden></ol>
+      <ol class="graph-list"        id="graph-list"        hidden></ol>
+      <ol class="exploration-list"  id="exploration-list"  hidden></ol>
+      <ol class="classification-list" id="classification-list" hidden></ol>
+      <div class="sidebar-footer" id="count-line"></div>
+    </aside>
+
+    <section class="main-pane" id="main-pane">
+      <!-- One element, two states. `showEmptyState()` swaps the text:
+           no corpus chosen yet, versus a corpus that is set but holds
+           no papers. The second case used to render nothing at all —
+           a blank sidebar with no explanation — which is how a
+           mis-pointed folder looked identical to a working empty one. -->
+      <div class="empty-state" id="empty-state">
+        <h2 id="empty-state-title">Loading…</h2>
+        <p id="empty-state-body">Reading your corpus.</p>
+        <p class="empty-state-path" id="empty-state-path" hidden></p>
+        <button class="btn primary" id="empty-choose-dir" hidden>Choose corpus directory…</button>
+      </div>
+      <div class="paper-detail"       id="paper-detail"       hidden></div>
+      <div class="author-detail"      id="author-detail"      hidden></div>
+      <div class="institution-detail" id="institution-detail" hidden></div>
+      <div class="journal-detail"     id="journal-detail"     hidden></div>
+      <div class="note-detail"        id="note-detail"        hidden></div>
+
+      <!-- Detached note workspace: the note on the left, a PDF panel on
+           the right. Only rendered in a popped-out note window
+           (body.corpus-detached-note); the docked Notes tab is
+           unchanged. -->
+      <div class="note-workspace" id="note-workspace" hidden>
+        <div class="nw-note" id="nw-note"></div>
+        <div class="nw-split" id="nw-split" hidden></div>
+        <aside class="nw-panel" id="nw-panel" hidden>
+          <header class="nw-panel-head">
+            <span class="nw-panel-title" id="nw-panel-title">No paper selected</span>
+            <nav class="nw-panel-tabs" id="nw-panel-tabs" hidden>
+              <button class="pd-subtab"        data-nw-tab="info">Paper info</button>
+              <button class="pd-subtab active" data-nw-tab="pdf">PDF</button>
+            </nav>
+            <button class="btn ghost" id="nw-panel-close" aria-label="Close panel">✕</button>
+          </header>
+          <div class="nw-panel-body" id="nw-panel-body"></div>
+        </aside>
+      </div>
+      <div class="project-detail"     id="project-detail"     hidden></div>
+      <!-- Also .paper-detail: same flex layout, same [hidden] override, same
+           PDF pane styling. A document IS read like a paper. -->
+      <div class="paper-detail document-detail" id="document-detail" hidden></div>
+      <div class="testing-detail"     id="testing-detail"     hidden></div>
+      <div class="graph-detail"       id="graph-detail"       hidden></div>
+      <div class="exploration-detail" id="exploration-detail" hidden></div>
+      <div class="classification-detail" id="classification-detail" hidden></div>
+    </section>
+  </main>
+
+  <!-- Settings modal -->
+  <div class="modal-overlay" id="settings-modal" hidden>
+    <div class="modal">
+      <header class="modal-header">
+        <h2>Settings</h2>
+        <button class="btn ghost" id="settings-close">✕</button>
+      </header>
+      <div class="modal-body">
+        <div class="field">
+          <label for="cfg-corpus-dir">Corpus directory</label>
+          <div class="row">
+            <input type="text" id="cfg-corpus-dir" placeholder="~/Documents/Corpus (recommended)">
+            <button class="btn" id="cfg-browse">Browse…</button>
+            <button class="btn" id="cfg-default">Use default</button>
+          </div>
+          <p class="hint">Your library: PDFs, one Markdown file per paper, notes,
+             highlights and documents, in subfolders here. Any folder works;
+             <code>Documents/Corpus</code> is a good choice.</p>
+        </div>
+        <div class="field">
+          <label for="cfg-theme">Appearance</label>
+          <select id="cfg-theme">
+            <option value="system">Match system</option>
+            <option value="light">Light</option>
+            <option value="dark">Dark</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="cfg-mailto">Email for API polite pool</label>
+          <input type="email" id="cfg-mailto" placeholder="you@example.edu">
+          <p class="hint">Optional. Sent to Crossref and OpenAlex, which answer
+             identified requests faster and limit them less.</p>
+        </div>
+        <div class="field">
+          <label for="cfg-s2-key">Semantic Scholar API key <span class="status" id="s2-status"></span></label>
+          <input type="password" id="cfg-s2-key" placeholder="Blank keeps the saved key; a space removes it" aria-describedby="s2-plain">
+          <p class="hint key-plain" id="s2-plain" hidden></p>
+          <p class="hint">Optional. Without a key, Semantic Scholar lookups wait a
+             second between requests; with one, they run without the wait.
+             Get one at
+             <a href="https://www.semanticscholar.org/product/api" target="_blank">semanticscholar.org/product/api</a>.</p>
+        </div>
+        <div class="field">
+          <label for="cfg-oa-key">OpenAlex API key <span class="status" id="oa-status"></span></label>
+          <input type="password" id="cfg-oa-key" placeholder="Blank keeps the saved key; a space removes it" aria-describedby="oa-plain">
+          <p class="hint key-plain" id="oa-plain" hidden></p>
+          <p class="hint">Optional. Sent with every OpenAlex request (paper details,
+             citing papers, citation bridges), which raises OpenAlex's limits.</p>
+        </div>
+        <div class="field" role="group" aria-labelledby="cfg-export-title">
+          <label id="cfg-export-title">Export folder</label>
+          <div class="row">
+            <span class="export-dir" id="cfg-export-dir"></span>
+            <button type="button" class="btn" id="cfg-export-choose">Choose…</button>
+            <button type="button" class="btn" id="cfg-export-clear">Clear</button>
+          </div>
+          <p class="hint" id="cfg-export-browser" hidden>Needs the Corpus app window. In a browser, Export PDF
+             sends the file to your downloads.</p>
+          <p class="hint" role="status" id="cfg-export-note"></p>
+          <p class="hint">Where Export PDF saves copies of papers. Choose and Clear act now, without Save.</p>
+        </div>
+        <div class="field" role="group" aria-labelledby="cfg-updates-title">
+          <label id="cfg-updates-title">Updates</label>
+          <div class="update-row">
+            <span id="cfg-version"></span>
+            <button type="button" class="btn" id="cfg-check-updates" hidden>Check for updates</button>
+            <span class="update-status" id="cfg-update-status" role="status"></span>
+          </div>
+          <p class="hint">Checks now, without Save. Corpus also looks by itself once a day;
+             nothing is installed until you click.</p>
+        </div>
+      </div>
+      <footer class="modal-footer">
+        <button class="btn" id="settings-cancel">Cancel</button>
+        <button class="btn primary" id="settings-save">Save</button>
+      </footer>
+    </div>
+  </div>
+
+  <!-- Asks for the export folder (export-pdf.js) -->
+  <div class="modal-overlay" id="export-dialog" hidden>
+    <div class="modal export-modal" role="alertdialog" aria-modal="true" aria-labelledby="export-title"
+         aria-describedby="export-body">
+      <header class="modal-header"><h2 id="export-title">Export PDF</h2></header>
+      <div class="modal-body" id="export-body">
+        <p role="alert" id="export-note" hidden></p>
+        <p>Pick a folder to save a copy of this paper in. The paper in your library is not changed.</p>
+        <label class="export-tick"><input type="checkbox" id="export-tick"> Always save exports in this folder</label>
+      </div>
+      <footer class="modal-footer">
+        <button type="button" class="btn" id="export-cancel">Cancel</button>
+        <button type="button" class="btn primary" id="export-go">Choose folder…</button>
+      </footer>
+    </div>
+  </div>
+
+  <!-- Asked when the secure store won't keep an API key (key-dialog.js) -->
+  <div class="modal-overlay" id="key-refused" hidden>
+    <div class="modal" role="alertdialog" aria-modal="true" aria-labelledby="key-refused-title"
+         aria-describedby="key-refused-body">
+      <header class="modal-header"><h2 id="key-refused-title"></h2></header>
+      <div class="modal-body"><p id="key-refused-body"></p></div>
+      <footer class="modal-footer">
+        <button type="button" class="btn primary" id="key-refused-keep"></button>
+        <button type="button" class="btn" id="key-refused-plain"></button>
+      </footer>
+    </div>
+  </div>
+
+  <!-- What's new in a version (updates.js) -->
+  <div class="modal-overlay" id="update-news" hidden>
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="update-news-title">
+      <header class="modal-header"><h2 id="update-news-title">What's new</h2></header>
+      <div class="modal-body"><ul class="update-news-list" id="update-news-list"></ul></div>
+      <footer class="modal-footer"><button type="button" class="btn primary" id="update-news-close">Close</button></footer>
+    </div>
+  </div>
+  <!-- While Corpus saves and closes for an update -->
+  <div class="update-cover" id="update-cover" role="alertdialog" aria-busy="true"
+       aria-labelledby="update-cover-text" tabindex="-1" hidden>
+    <p id="update-cover-text"></p>
+  </div>
+
+  <!-- Toast for status messages -->
+  <div class="toast" id="toast" hidden></div>
+
+  <script src="tooltips.default.js"></script>
+  <!-- Shared helper modules load BEFORE the detail modules that use
+       them, so `window.Provenance` / `window.Coverage` etc. exist by
+       the time later scripts reference them at parse-time. Detail
+       modules load BEFORE app.js: app.js's top-level event-wiring
+       block (at the bottom of the file) evaluates identifiers like
+       `createNote` immediately when addEventListener is invoked, so
+       those functions need to exist on the global scope by then. The
+       feature modules only DEFINE functions at top level — their
+       function bodies (which reference `state`, `api`, etc. from
+       app.js) don't run until user interaction, by which time app.js
+       has loaded. -->
+  <script src="countries.js"></script>
+  <script src="sorting.js"></script>
+  <script src="progress.js"></script>
+  <script src="provenance.js"></script>
+  <script src="modals.js"></script>
+  <script src="nav.js"></script>
+  <script src="history.js"></script>
+  <script src="window-size.js"></script>
+  <script src="window-fit.js"></script>
+  <script src="entity-keys.js"></script>
+  <script src="entity-detail.js"></script>
+  <script src="corpus-links.js"></script>
+  <script src="citers.js"></script>
+  <script src="shared-citers.js"></script>
+  <script src="collapsible.js"></script>
+  <script src="window-notice.js"></script>
+  <script src="updates.js"></script>
+  <script src="key-dialog.js"></script>
+  <script src="export-pdf.js"></script>
+  <script src="vendor/citeproc/citeproc.js"></script>
+  <script src="cite.js"></script>
+  <script src="cite-ui.js"></script>
+  <script src="paper-detail.js"></script>
+  <script src="paper-edit.js"></script>
+  <script src="author-detail.js"></script>
+  <script src="institution-detail.js"></script>
+  <script src="journal-detail.js"></script>
+  <script src="notes.js"></script>
+  <script src="projects.js"></script>
+  <script src="documents.js"></script>
+  <script src="note-workspace.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
