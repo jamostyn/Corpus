@@ -1,0 +1,4 @@
+XZ Utils / liblzma, bundled inside the Python runtime of the built app.
+liblzma is in the public domain (the XZ Utils authors, Lasse Collin and others, placed it there; some
+files carry the 0BSD licence, which asks for nothing in return). No copyright notice is required.
+Source of this file: written for Corpus from the XZ Utils README (https://tukaani.org/xz/).

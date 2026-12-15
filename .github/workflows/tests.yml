@@ -1,0 +1,51 @@
+name: tests
+
+# Runs the whole test suite on a Mac (Apple chip) and on Windows: for every push to main,
+# to the test branch dev-tests, and for pull requests. Nothing is released from here.
+on:
+  push:
+    branches: [main, dev-tests]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: python -m pip install -r requirements-dev.txt
+      - name: Python tests
+        shell: bash
+        run: python -X faulthandler -m pytest tests/ -q -rf 2>&1 | tee tests.log
+      # Read back later without signing in (tools/ci_status.py): one annotation per failing test,
+      # Python (FAILED/ERROR lines) and JavaScript (the failed lines of node's report, which pytest
+      # prints inside tests/test_frontend.py's failure).
+      - name: Name the failing tests
+        if: failure()
+        shell: bash
+        run: |
+          grep -E '^FAILED|^ERROR|Fatal Python error' tests.log | head -20 | sed 's/^/::error title=Failing test::/' || true
+          grep -E '^[[:space:]]*(✖|not ok)' tests.log | head -20 | sed 's/^[[:space:]]*/::error title=Failing JavaScript test::/' || true
+      # Also run when the Python tests failed, so the JavaScript result is never hidden behind them.
+      - name: Front-end tests
+        if: always()
+        shell: bash
+        run: node --test --test-reporter=spec tests/src/*.test.js 2>&1 | tee frontend.log; test "${PIPESTATUS[0]}" = 0
+      - name: Name the failing front-end tests
+        if: failure()
+        shell: bash
+        run: grep -E '^[[:space:]]*(✖|not ok)' frontend.log | head -20 | sed 's/^[[:space:]]*/::error title=Failing JavaScript test::/' || true
