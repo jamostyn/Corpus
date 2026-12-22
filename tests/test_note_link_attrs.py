@@ -12,8 +12,7 @@ agree on `<type>`:
 If they drift, the failure is silent and delayed: the link works while
 the note is open, then vanishes on reload because the save stripped the
 attribute. That is the worst shape of bug this codebase can produce, so
-it gets a parity test — the same treatment `entity-keys.js` gets in
-tests/test_metadata.py.
+it gets a parity test.
 """
 from __future__ import annotations
 
@@ -81,8 +80,8 @@ def test_link_attribute_survives_sanitising(attr):
 def test_link_to_a_key_with_dots_and_underscores_survives():
     """Catches: an over-tight value pattern. Real keys include
     `issn-2772-3925`, `ror-00dcv1019`, and paper slugs like
-    `pan-2025-1` and `RB_CriterionLearningSimulation_BC_2015`."""
-    for key in ("issn-2772-3925", "ror-00dcv1019", "pan-2025-1",
+    `doe-2025-1` and `RB_CriterionLearningSimulation_BC_2015`."""
+    for key in ("issn-2772-3925", "ror-00dcv1019", "doe-2025-1",
                 "RB_CriterionLearningSimulation_BC_2015", "10.1037_a0016026"):
         html = f'<a href="#" data-open-paper="{key}">x</a>'
         assert f'data-open-paper="{key}"' in _sanitize_note_html(html)

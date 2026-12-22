@@ -225,7 +225,7 @@ function _wireProjectDetail() {
 
   pane.querySelectorAll(".pj-remove").forEach(btn =>
     btn.addEventListener("click", () =>
-      _editMember(btn.dataset.kind, btn.dataset.id, "remove")));
+      _editMember(btn.dataset.kind, btn.dataset.id, "remove", _memberPaperId(p, btn.dataset))));
 
   // Jump to a member. Deliberately NOT the `data-open-<attr>` deep-link
   // delegation in app.js: that handler iterates LINKABLE_MODES, which
@@ -243,14 +243,20 @@ function _wireProjectDetail() {
     }));
 }
 
-async function _editMember(kind, id, op) {
+/** The id of a paper member as this pane loaded it, "" for other kinds. */
+function _memberPaperId(project, { kind, id }) {
+  const rows = kind === "paper" ? (project.resolved && project.resolved.paper) || [] : [];
+  return (rows.find(r => r.id === id) || {}).paper_id || "";
+}
+
+async function _editMember(kind, id, op, paperId) {
   const p = state.projectDetail;
   if (!p) return;
   try {
     state.projectDetail = await api(
       `/api/project/${encodeURIComponent(p.id)}/members`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: SaveGuard.headers(paperId, { "Content-Type": "application/json" }),
         body: JSON.stringify({ kind, id, op }),
       });
     renderProjectDetail();
@@ -388,7 +394,7 @@ async function _openMemberPicker(kind) {
 // leave "get it out again" reachable only from the project side — the
 // exact asymmetry this is fixing.
 
-async function openProjectPickerFor(kind, id) {
+async function openProjectPickerFor(kind, id, paperId) {
   if (!kind || !id) return;
   if (!state.projects || !state.projects.length) {
     try { await loadProjects(); } catch (e) { /* loadProjects toasts */ }
@@ -421,19 +427,19 @@ async function openProjectPickerFor(kind, id) {
     rows,
     filter: (r, q) => modeRowMatches(mode, r.row, q),
     keepOpen: true,
-    onPick: (pid, wasSelected) => _toggleMembership(pid, kind, id, wasSelected),
+    onPick: (pid, wasSelected) => _toggleMembership(pid, kind, id, wasSelected, paperId),
   });
 }
 
 /** Add or remove one member from one project. Returns the membership
  *  state AFTER the call, so the picker can tick the row from what the
  *  server actually did rather than from what was hoped. */
-async function _toggleMembership(pid, kind, id, wasSelected) {
+async function _toggleMembership(pid, kind, id, wasSelected, paperId) {
   const op = wasSelected ? "remove" : "add";
   try {
     const updated = await api(`/api/project/${encodeURIComponent(pid)}/members`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: SaveGuard.headers(paperId, { "Content-Type": "application/json" }),
       body: JSON.stringify({ kind, id, op }),
     });
     // Keep the sidebar counts honest without a refetch.

@@ -18,7 +18,7 @@ test("a never-fetched paper offers the fetch, not an empty list", () => {
 });
 
 test("a big paper warns how many requests the fetch will take", () => {
-  // Catches a silent multi-minute fetch: PRISMA is ~530 requests.
+  // Catches a silent multi-minute fetch: one very large paper is ~530 requests.
   const h = C.render({ status: "not_fetched", citation_count: 105710 }, { hasDoi: true });
   assert.match(h, /OpenAlex requests/);
 });

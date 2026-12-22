@@ -41,17 +41,17 @@ def test_a_paper_can_be_in_several_projects_at_once(client, corpus_dir):
     be in multiple projects. A one-project-per-paper model (a `project`
     scalar on the summary, or a move-on-add) would pass a naive
     add-then-read test and fail only here."""
-    _summary(corpus_dir, "schunn-2001")
-    a, b = _mk(client, "Prelims"), _mk(client, "Methods")
+    _summary(corpus_dir, "hart-2001")
+    a, b = _mk(client, "Reading List"), _mk(client, "Methods")
     for pid in (a, b):
         client.post(f"/api/project/{pid}/members",
-                    json={"kind": "paper", "id": "schunn-2001", "op": "add"})
+                    json={"kind": "paper", "id": "hart-2001", "op": "add"})
     for pid in (a, b):
         got = client.get(f"/api/project/{pid}").get_json()
-        assert [r["id"] for r in got["resolved"]["paper"]] == ["schunn-2001"]
+        assert [r["id"] for r in got["resolved"]["paper"]] == ["hart-2001"]
     names = {p["title"] for p in
-             client.get("/api/member-projects/paper/schunn-2001").get_json()}
-    assert names == {"Prelims", "Methods"}
+             client.get("/api/member-projects/paper/hart-2001").get_json()}
+    assert names == {"Reading List", "Methods"}
 
 
 def test_adding_a_paper_does_not_move_or_touch_it(client, corpus_dir):
@@ -61,13 +61,13 @@ def test_adding_a_paper_does_not_move_or_touch_it(client, corpus_dir):
     "The notes and papers arent actually stored in these folders." A
     move would break every other feature at once — the citation index,
     the aggregators and the PDF path all resolve from `summaries/`."""
-    _summary(corpus_dir, "yang-2020")
-    before = (corpus_dir / "summaries" / "yang-2020.md").read_text(encoding="utf-8")
+    _summary(corpus_dir, "reed-2020")
+    before = (corpus_dir / "summaries" / "reed-2020.md").read_text(encoding="utf-8")
     pid = _mk(client)
     client.post(f"/api/project/{pid}/members",
-                json={"kind": "paper", "id": "yang-2020", "op": "add"})
-    assert (corpus_dir / "summaries" / "yang-2020.md").exists()
-    assert (corpus_dir / "summaries" / "yang-2020.md").read_text(encoding="utf-8") == before
+                json={"kind": "paper", "id": "reed-2020", "op": "add"})
+    assert (corpus_dir / "summaries" / "reed-2020.md").exists()
+    assert (corpus_dir / "summaries" / "reed-2020.md").read_text(encoding="utf-8") == before
 
 
 def test_membership_survives_a_summary_rewrite(client, corpus_dir):
@@ -78,14 +78,14 @@ def test_membership_survives_a_summary_rewrite(client, corpus_dir):
     Re-extract — silently. This test simulates that rewrite (the
     frontmatter is replaced wholesale, as render_summary does) and
     asserts the membership is still there afterwards."""
-    _summary(corpus_dir, "kadlec-2024")
+    _summary(corpus_dir, "ford-2024")
     pid = _mk(client)
     client.post(f"/api/project/{pid}/members",
-                json={"kind": "paper", "id": "kadlec-2024", "op": "add"})
+                json={"kind": "paper", "id": "ford-2024", "op": "add"})
     # Simulate a re-extract: the .md is rewritten from scratch.
-    _summary(corpus_dir, "kadlec-2024", title="Rewritten By Re-extract")
+    _summary(corpus_dir, "ford-2024", title="Rewritten By Re-extract")
     got = client.get(f"/api/project/{pid}").get_json()
-    assert [r["id"] for r in got["resolved"]["paper"]] == ["kadlec-2024"]
+    assert [r["id"] for r in got["resolved"]["paper"]] == ["ford-2024"]
     assert got["resolved"]["paper"][0]["title"] == "Rewritten By Re-extract"
 
 
@@ -95,13 +95,13 @@ def test_deleting_a_project_leaves_its_contents_alone(client, corpus_dir):
     A project is an organizational overlay. Deleting the folder must
     never delete the papers or notes filed in it — that would be
     unrecoverable data loss from a button labelled "Delete project"."""
-    _summary(corpus_dir, "pan-2025")
+    _summary(corpus_dir, "doe-2025")
     _note(corpus_dir, "n1")
     pid = _mk(client)
-    for kind, mid in (("paper", "pan-2025"), ("note", "n1")):
+    for kind, mid in (("paper", "doe-2025"), ("note", "n1")):
         client.post(f"/api/project/{pid}/members", json={"kind": kind, "id": mid, "op": "add"})
     assert client.delete(f"/api/project/{pid}").status_code == 200
-    assert (corpus_dir / "summaries" / "pan-2025.md").exists()
+    assert (corpus_dir / "summaries" / "doe-2025.md").exists()
     assert (corpus_dir / "notes" / "n1.json").exists()
 
 
@@ -113,11 +113,11 @@ def test_adding_the_same_member_twice_is_a_no_op(client, corpus_dir):
     The UI fires add from a picker row; a double-tap or a stale list
     would otherwise produce a duplicate row that renders twice and
     needs two clicks to remove."""
-    _summary(corpus_dir, "dale-2021")
+    _summary(corpus_dir, "hale-2021")
     pid = _mk(client)
     for _ in range(3):
         r = client.post(f"/api/project/{pid}/members",
-                        json={"kind": "paper", "id": "dale-2021", "op": "add"}).get_json()
+                        json={"kind": "paper", "id": "hale-2021", "op": "add"}).get_json()
     assert r["counts"]["paper"] == 1
 
 
@@ -151,15 +151,15 @@ def test_a_title_edit_cannot_clobber_the_member_list(client, corpus_dir):
     The detail pane autosaves title+description on a debounce. If PUT
     also wrote members, an autosave carrying a stale in-memory copy
     would silently drop anything added since the pane loaded."""
-    _summary(corpus_dir, "han-2025")
+    _summary(corpus_dir, "moss-2025")
     pid = _mk(client)
     client.post(f"/api/project/{pid}/members",
-                json={"kind": "paper", "id": "han-2025", "op": "add"})
+                json={"kind": "paper", "id": "moss-2025", "op": "add"})
     client.put(f"/api/project/{pid}",
                json={"title": "Renamed", "members": {"paper": [], "note": []}})
     got = client.get(f"/api/project/{pid}").get_json()
     assert got["title"] == "Renamed"
-    assert [r["id"] for r in got["resolved"]["paper"]] == ["han-2025"]
+    assert [r["id"] for r in got["resolved"]["paper"]] == ["moss-2025"]
 
 
 def test_removing_a_member_leaves_the_others(client, corpus_dir):

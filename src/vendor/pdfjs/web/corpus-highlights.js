@@ -99,9 +99,9 @@
 //
 // ERASE MODE (added 2026-08-27) bypasses all of the above: any drag
 // removes every highlight it touches, regardless of where it started or
-// what colour is active. It exists because the rules above make removal
-// conditional on two things at once (start point AND colour match), so
-// missing either produced a recolour or a new layered highlight instead
+// what color is active. It exists because the rules above make removal
+// conditional on two things at once (start point AND color match), so
+// missing either produced a recolor or a new layered highlight instead
 // of a removal. The original rules are unchanged — the eraser is an
 // additional path, not a replacement.
 //
@@ -488,7 +488,7 @@
   // EVERY mutation of state.highlights goes through commitHighlights.
   // That is the whole design: the snapshot is taken in exactly one
   // place, so a new mutation site cannot forget to make itself
-  // undoable. There are five such sites (add, recolour, same-colour
+  // undoable. There are five such sites (add, recolor, same-color
   // remove, subsume-on-overlap, erase, right-click remove) and
   // sprinkling snapshot calls across them would guarantee one gets
   // missed.
@@ -651,9 +651,9 @@
   // Drag across text; every highlight the drag touches is removed. This
   // exists because the original removal path was hard to hit: it fired
   // only when the drag STARTED inside a highlight AND the active swatch
-  // matched that highlight's colour. Miss either condition and you got
-  // a recolour or a new highlight layered on top instead of a removal.
-  // The eraser has no colour condition and no start-point condition.
+  // matched that highlight's color. Miss either condition and you got
+  // a recolor or a new highlight layered on top instead of a removal.
+  // The eraser has no color condition and no start-point condition.
   //
   // Notes cascade with their highlight (single-record model — the note
   // lives on the highlight object). Erasing is silent EXCEPT when the
@@ -710,7 +710,7 @@
 
     const cur = state.currentColor.toLowerCase();
     const label = startedInside
-      ? ((startedInside.color || "").toLowerCase() === cur ? "remove highlight" : "recolour")
+      ? ((startedInside.color || "").toLowerCase() === cur ? "remove highlight" : "recolor")
       : "highlight";
     commitHighlights(label, () => {
       if (startedInside) {

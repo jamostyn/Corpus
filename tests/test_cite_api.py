@@ -93,10 +93,10 @@ def test_the_project_endpoint_returns_its_papers_only(client, corpus_dir):
     (corpus_dir / "summaries" / "grady-2019.md").write_text(
         "---\nauthor: Grady, J.\nyear: 2019\ntitle: A Study of Things\nkind: article\n"
         "publisher: Journal of Things\ndoi: 10.1037/ppm0000185\n---\n\nBody.\n")
-    pid = client.post("/api/projects", json={"title": "Prelims"}).get_json()["id"]
+    pid = client.post("/api/projects", json={"title": "Reading List"}).get_json()["id"]
     client.post(f"/api/project/{pid}/members", json={"kind": "paper", "id": "grady-2019", "add": True})
     body = client.get(f"/api/project/{pid}/csl").get_json()
-    assert body["title"] == "Prelims"
+    assert body["title"] == "Reading List"
     assert [i["id"] for i in body["items"]] == ["grady-2019"]
     assert client.get("/api/paper/grady-2019/csl").get_json()["item"]["DOI"] == "10.1037/ppm0000185"
     assert client.get("/api/paper/nope/csl").status_code == 404

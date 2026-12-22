@@ -33,7 +33,7 @@ from pdf_refs_merge import build_pdf_lookup, enrich, pdf_only
 # what these tests are about.
 _BODY = (
     "In the present study we examined how learners allocate attention "
-    "across stimulus dimensions during category learning, and whether "
+    "across stimulus dimensions during visual search, and whether "
     "that allocation shifts with feedback. Participants completed a "
     "series of classification blocks with corrective feedback after "
     "every trial. We fit competing models to the trial-by-trial data "
@@ -121,7 +121,7 @@ def test_unreadable_pdf_is_reported_not_silently_empty():
     """Catches: a scanned PDF looking identical to a paper that cites
     nothing.
 
-    catrambone-1995 in the reference corpus yields 12 characters of
+    One scanned PDF yields 12 characters of
     text — it is an image scan. Returning [] with no signal would tell
     the user their paper has no references, which is a fabrication."""
     refs, status = extract_from_text("x" * (MIN_READABLE_CHARS - 1))

@@ -98,9 +98,10 @@ def checks(scratch: Path, every_window_part: bool) -> list[str]:
             import keyring.backends.Windows  # noqa: F401
 
     def updating():
-        import ssl
+        import certificates
         import release_update  # noqa: F401
-        ssl.create_default_context()
+        if not certificates.verified_context().get_ca_certs():
+            raise RuntimeError("no certificates to check services with")
 
     attempt("pages", pages)
     attempt("library", library)

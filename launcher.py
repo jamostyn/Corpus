@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import queue
 import socket
 import sys
 import threading
@@ -39,7 +40,9 @@ if __name__ == "__main__" and sys.argv[1:2]:
 
 import server as srv  # noqa: E402
 import app_platform  # noqa: E402
+import open_pdfs  # noqa: E402
 import release_install  # noqa: E402
+import slug_migration  # noqa: E402
 import updates  # noqa: E402
 from werkzeug.serving import make_server  # noqa: E402
 
@@ -73,21 +76,37 @@ class _Bridge:
     browser sandbox can't do (folder picker) + multi-window management
     for the Pop-out feature."""
 
+    # How long a window may take to save and let go of its PDF.
+    _ANSWER_S = 8.0
+
     def __init__(self) -> None:
         self._main_window = None
-        # slug → pywebview Window ref for popped-out PDF viewers.
-        # Kept here (not in the browser JS) so we can detect close from
-        # the Cocoa side and notify the main window's JS to re-render.
+        # "<kind>:<id>" → pywebview Window of a popped-out paper, document or
+        # note; None while it is being made. Kept here (not in the browser JS)
+        # so we can detect close from the Cocoa side and notify the main
+        # window's JS to re-render.
         self._detached: dict[str, object] = {}
-        # note key ("note:<id>") -> slug shown in that note window's PDF
-        # panel. The panel is an editor (highlights save from it), so a
-        # paper in a panel must not also be open anywhere else.
+        # note key ("note:<id>") -> the "<kind>:<id>" shown in that note
+        # window's PDF panel. The panel is an editor (highlights save from
+        # it), so a PDF in a panel must not also be open anywhere else.
         #
         # Kept HERE because this is the only process that sees every
         # window. Each window's JS state is private to that window — the
         # note window cannot see what the main window has open, nor the
         # reverse — so a lock held in any one window's JS protects nothing.
         self._panel_papers: dict[str, str] = {}
+        # pane of the main window ("papers", "documents") -> the PDF in it.
+        # Never in the way of the other two: they take it over.
+        self._main_pdfs: dict[str, str] = {}
+        # Every one of the above is also locked against a second running copy.
+        self._open = open_pdfs.OpenPdfs()
+        self._minimized: set[int] = set()
+        # Held for looking and changing, never while waiting for a window.
+        self._guard = threading.RLock()
+        # Pages are told about renames one after the other, away from the
+        # request that renamed.
+        self._news: queue.Queue = queue.Queue()
+        self._newsreader: threading.Thread | None = None
 
     def _set_main_window(self, w) -> None:
         self._main_window = w
@@ -104,38 +123,7 @@ class _Bridge:
         except Exception:
             pass
 
-    # ---- Note-window PDF panel: one editor per paper -----------------
-
-    def set_panel_paper(self, note_key: str, key: str | None) -> str:
-        """Claim (or release, with key=None) a PDF for a note's panel.
-
-        `key` is the same opaque "<kind>:<id>" as a pop-out window's —
-        "paper:pan-2025-1" or "document:chapter-3". It was a bare paper
-        slug until documents (2026-09-25) could open in the panel too;
-        with two kinds, a bare id could not be compared against the
-        pop-out windows, which are keyed "<kind>:<id>".
-
-        Returns "ok", or "busy" when that PDF is already popped out in its
-        own window or showing in ANOTHER note's panel. A paper open in one place
-        cannot be opened in another, to prevent double editing.
-
-        The main window is told either way, so its pane can lock. (The
-        event field is still called `slug`; it carries the key.)
-        """
-        if not note_key:
-            return "busy"
-        if not key:
-            self._panel_papers.pop(note_key, None)
-            self._tell_main("corpus-panel-paper", {"note": note_key, "slug": None})
-            return "ok"
-        if key in self._detached:
-            return "busy"
-        for other, k in self._panel_papers.items():
-            if k == key and other != note_key:
-                return "busy"
-        self._panel_papers[note_key] = key
-        self._tell_main("corpus-panel-paper", {"note": note_key, "slug": key})
-        return "ok"
+    # ---- One place per PDF -------------------------------------------
 
     def _panel_holder(self, key: str) -> str | None:
         """The note key whose panel is showing `key` ("<kind>:<id>"), if any.
@@ -146,6 +134,193 @@ class _Bridge:
             if k == key:
                 return note_key
         return None
+
+    def _sync_open(self) -> None:
+        """Free what no window shows any more, for other running copies."""
+        self._open.keep_only({*self._detached, *self._panel_papers.values(), *self._main_pdfs.values()})
+
+    def _ask_to_let_go(self, window, key: str) -> dict | None:
+        """Have a window save and let go of its PDF: {"ok", "page"}, or None
+        when it does not answer. "ok" is false when something could not be
+        saved; the window then keeps the PDF."""
+        answered, said = threading.Event(), []
+
+        def on_answer(value):
+            said.append(value)
+            answered.set()
+        try:
+            window.evaluate_js(f"window.OpenPdfs.giveUp({json.dumps(key)})", on_answer)
+        except Exception:
+            return None
+        answered.wait(self._ANSWER_S)
+        return said[0] if said and isinstance(said[0], dict) and "ok" in said[0] else None
+
+    def claim_pdf(self, pane: str, key: str | None) -> str:
+        """The main window's `pane` now shows `key` (None: no PDF).
+        "elsewhere" when one of this copy's other windows has it,
+        "other_copy" when another running copy of the app has."""
+        with self._guard:
+            self._main_pdfs.pop(pane, None)
+            answer = "ok"
+            if key and (key in self._detached or self._panel_holder(key)):
+                answer = "elsewhere"
+            elif key and not self._open.take(key):
+                answer = "other_copy"
+            elif key:
+                self._main_pdfs[pane] = key
+            self._sync_open()
+            return answer
+
+    def set_panel_paper(self, note_key: str, key: str | None) -> str:
+        """Claim (or release, with key=None) a PDF for a note's panel.
+
+        `key` is the same opaque "<kind>:<id>" as a pop-out window's —
+        "paper:doe-2025-1" or "document:chapter-3".
+
+        "busy" when that PDF is in its own window or in ANOTHER note's
+        panel, "other_copy" when another running copy has it. In the main
+        window it is only on the way: that window saves and hands it over,
+        or the answer is "unsaved" and it stays there.
+
+        The main window is told either way, so its pane can follow. (The
+        event field is still called `slug`; it carries the key.)
+        """
+        if not note_key:
+            return "busy"
+        with self._guard:
+            before = self._panel_papers.get(note_key)
+            if key and (key in self._detached or self._panel_holder(key) not in (None, note_key)):
+                return "busy"
+            if key and not self._open.take(key):
+                return "other_copy"
+            if key:
+                self._panel_papers[note_key] = key      # taken before asking, so no one else gets it
+            else:
+                self._panel_papers.pop(note_key, None)
+            in_main = bool(key) and key in self._main_pdfs.values()
+        if in_main:
+            said = self._ask_to_let_go(self._main_window, key)
+            if not (said and said["ok"]):
+                with self._guard:
+                    if before:
+                        self._panel_papers[note_key] = before
+                    else:
+                        self._panel_papers.pop(note_key, None)
+                    self._sync_open()
+                return "unsaved"
+        with self._guard:
+            self._main_pdfs = {p: k for p, k in self._main_pdfs.items() if k != key}
+            self._sync_open()
+        self._tell_main("corpus-panel-paper", {"note": note_key, "slug": key or None})
+        return "ok"
+
+    def raise_pdf(self, key: str, highlight: str | None = None) -> dict:
+        """Bring the window that has this PDF to the front, at `highlight`
+        when one is given. {"ok", "title"}; "gone" when no window has it."""
+        with self._guard:
+            holder = key if key in self._detached else self._panel_holder(key)
+            where, w = "window" if holder == key else "panel", self._detached.get(holder)
+            if holder is None and key in self._main_pdfs.values():
+                holder, where, w = "main", "main", self._main_window
+        if holder is None:
+            return {"ok": False, "gone": True, "title": ""}
+        ok = self._to_front(w)
+        if ok and highlight:
+            try:
+                w.evaluate_js(f"window.OpenPdfs.show({json.dumps(key)}, {json.dumps(str(highlight))})")
+            except Exception:
+                pass                    # in front, only not scrolled
+        return {"ok": ok, "title": str(getattr(w, "title", "") or ""),
+                "where": where}
+
+    def take_pdf(self, key: str) -> dict:
+        """Free this PDF for the window that asks: the one that has it saves
+        first, then a window of its own closes and a note's panel closes (the
+        note stays). {"ok": True, "page"} or {"ok": False, "why"}:
+        "unsaved", or "no_answer" from a window that hangs."""
+        with self._guard:
+            note = None if key in self._detached else self._panel_holder(key)
+            if key not in self._detached and note is None:
+                return {"ok": True, "page": None}       # already closed
+            w = self._detached.get(note or key)
+        said = self._ask_to_let_go(w, key) if w is not None else None
+        if not (said and said["ok"]):
+            return {"ok": False, "why": "unsaved" if said else "no_answer"}
+        if note:
+            self.set_panel_paper(note, None)
+        else:
+            self._forget_window(w)
+            try:
+                w.destroy()
+            except Exception:
+                pass
+        return {"ok": True, "page": said.get("page")}
+
+    def _to_front(self, w) -> bool:
+        if w is None:
+            return False
+        try:
+            if id(w) in self._minimized:        # only then: it would also shrink a maximized window
+                w.restore()
+            w.show()
+            return True
+        except Exception:
+            return False
+
+    # ---- A paper renamed or deleted while a window shows it ----------
+
+    def _paper_renamed(self, old: str, new: str) -> None:
+        """slug_migration hook. The window keeps the PDF under its new name."""
+        a, b = f"paper:{old}", f"paper:{new}"
+        with self._guard:
+            if a in self._detached:
+                w = self._detached[b] = self._detached.pop(a)
+                self._later(lambda: w.set_title(f"Corpus — {new}"))
+            for held in (self._panel_papers, self._main_pdfs):
+                for place, k in list(held.items()):
+                    if k == a:
+                        held[place] = b
+            self._open.renamed(a, b)
+        self._tell_every_window({"old": a, "new": b})
+
+    def _paper_deleted(self, slug: str, *_) -> None:
+        """slug_migration hook. Its name is free at once: the next paper of the
+        same author and year may take it. The window says what happened."""
+        key = f"paper:{slug}"
+        with self._guard:
+            left = None
+            if key in self._detached:
+                w = self._detached.pop(key)
+                left = f"deleted:{id(w)}"
+                self._detached[left] = w
+            for held in (self._panel_papers, self._main_pdfs):
+                for place, k in list(held.items()):
+                    if k == key:
+                        del held[place]
+            self._sync_open()
+        self._tell_every_window({"old": key, "new": None, "window": left})
+
+    def _tell_every_window(self, detail: dict) -> None:
+        js = f"window.dispatchEvent(new CustomEvent('corpus-paper-moved', {{detail: {json.dumps(detail)}}}))"
+        with self._guard:
+            windows = [w for w in (self._main_window, *self._detached.values()) if w is not None]
+        for w in windows:
+            self._later(lambda w=w: w.evaluate_js(js))
+
+    def _later(self, job) -> None:
+        self._news.put(job)
+        if self._newsreader is None:
+            self._newsreader = threading.Thread(target=self._read_news, daemon=True)
+            self._newsreader.start()
+
+    def _read_news(self) -> None:
+        while True:
+            try:
+                self._news.get()()
+            except Exception:
+                pass                    # a window that has just closed
+            finally:
+                self._news.task_done()
 
     def pick_folder(self) -> str | None:
         try:
@@ -191,68 +366,86 @@ class _Bridge:
     # ---- Pop-out: multi-window management -----------------------------
 
     def open_detached(self, slug: str, url: str, title: str) -> str:
-        """Create a second pywebview window for the given paper's PDF.
-        Returns 'opened' on success, 'focused' if the window was already
-        open (existing window is raised), 'error' on failure.
+        """Create a window of its own for a paper, document or note.
+        'opened'; 'focused' if it was already open (that window comes to the
+        front); 'busy' when a note's panel has it; 'other_copy' when another
+        running copy of the app has; 'error' on failure.
 
-        The main window's JS receives a `corpus-detached-closed` event
-        when the popped-out window closes (see `_on_closed`)."""
+        The main window saves and lets go of its own view before it asks. It
+        gets a `corpus-detached-closed` event when the window closes."""
         if not slug:
             return "error"
-        # A paper already showing in a note window's panel is being edited
-        # there; popping it out as well would give it two editors.
-        if self._panel_holder(slug):
-            return "busy"
-        existing = self._detached.get(slug)
-        if existing is not None:
-            try:
-                existing.show()
-            except Exception:
-                pass
+        with self._guard:
+            # A paper already showing in a note window's panel is being edited
+            # there; popping it out as well would give it two editors.
+            if self._panel_holder(slug):
+                return "busy"
+            if slug in self._detached:
+                w, known = self._detached[slug], True
+            else:
+                if not slug.startswith("note:") and not self._open.take(slug):
+                    return "other_copy"
+                # Taken before the window exists: a double click makes one.
+                w, known = None, False
+                self._detached[slug] = None
+        if known:
+            self._to_front(w)
             return "focused"
         try:
             import webview
             w = webview.create_window(
                 title, url, js_api=self,
-                width=1200, height=900, resizable=True, text_select=True,
+                width=1200, height=self._window_height(webview), resizable=True, text_select=True,
             )
-            def _on_closed(_slug=slug):
-                self._detached.pop(_slug, None)
-                # A closing note window releases whatever paper its panel
-                # held — otherwise that paper stays locked until restart.
-                if _slug in self._panel_papers:
-                    self._panel_papers.pop(_slug, None)
-                    self._tell_main("corpus-panel-paper", {"note": _slug, "slug": None})
-                mw = self._main_window
-                if mw is not None:
-                    js = (
-                        "window.dispatchEvent(new CustomEvent('corpus-detached-closed', "
-                        f"{{detail: {{slug: {json.dumps(_slug)}}}}}))"
-                    )
-                    try:
-                        mw.evaluate_js(js)
-                    except Exception:
-                        pass
-            try:
-                w.events.closed += _on_closed
-            except Exception:
-                pass
-            self._detached[slug] = w
-            return "opened"
         except Exception:
+            with self._guard:
+                self._detached.pop(slug, None)
+                self._sync_open()
             return "error"
+        with self._guard:
+            self._detached[slug] = w
+            self._main_pdfs = {p: k for p, k in self._main_pdfs.items() if k != slug}
+        self._watch(w)
+        return "opened"
+
+    def _watch(self, w) -> None:
+        try:
+            w.events.closed += lambda: self._forget_window(w)
+            w.events.minimized += lambda: self._minimized.add(id(w))
+            w.events.restored += lambda: self._minimized.discard(id(w))
+        except Exception:
+            pass
+
+    @staticmethod
+    def _window_height(webview) -> int:
+        """900, or what fits on a smaller screen under its menu or task bar."""
+        try:
+            return max(500, min(900, webview.screens[0].height - 120))
+        except Exception:
+            return 900
+
+    def _forget_window(self, w) -> None:
+        """A window closed, or is about to: free what it had, tell the main
+        window. Found by the window, not by the name it opened with: a paper
+        can be renamed meanwhile. The second call finds nothing."""
+        with self._guard:
+            key = next((k for k, known in self._detached.items() if known is w), None)
+            if key is None:
+                return
+            del self._detached[key]
+            self._minimized.discard(id(w))
+            # A closing note window releases whatever paper its panel
+            # held — otherwise that paper stays locked until restart.
+            panel = self._panel_papers.pop(key, None)
+            self._sync_open()
+        if panel:
+            self._tell_main("corpus-panel-paper", {"note": key, "slug": None})
+        self._tell_main("corpus-detached-closed", {"slug": key})
 
     def focus_detached(self, slug: str) -> bool:
         """Bring an already-popped-out window to the front. On macOS
         pywebview .show() raises + activates the window."""
-        w = self._detached.get(slug)
-        if w is None:
-            return False
-        try:
-            w.show()
-            return True
-        except Exception:
-            return False
+        return self._to_front(self._detached.get(slug))
 
     def set_min_size(self, key: str, w, h, cur_w=None, cur_h=None) -> bool:
         """The page says how small its window may be made (window-fit.js):
@@ -263,7 +456,7 @@ class _Bridge:
 
     def close_detached(self, slug: str) -> bool:
         """Programmatically close a popped-out window. The window's
-        `closed` event will then fire `_on_closed`, which cleans up
+        `closed` event will then fire `_forget_window`, which cleans up
         state and posts the close event to the main window's JS."""
         w = self._detached.get(slug)
         if w is None:
@@ -368,8 +561,10 @@ def main() -> int:
         )
         # Give the bridge a handle back to the main window so it can
         # evaluate JS in it when a popped-out window closes (see
-        # `_Bridge.open_detached._on_closed`).
+        # `_Bridge._forget_window`).
         bridge._set_main_window(main_win)
+        slug_migration.RENAME_HOOKS.append(bridge._paper_renamed)
+        slug_migration.DELETE_HOOKS.append(bridge._paper_deleted)
         srv.start_updates(close=_close_every_window, open_windows=lambda: len(bridge._detached))
         webview.start()
         # webview.start() returns when the last window closes.

@@ -74,17 +74,6 @@ def test_nav_loads_before_app_js():
     )
 
 
-def test_entity_keys_loads_before_paper_detail():
-    """entity-keys.js defines window.EntityKeys. paper-detail.js
-    calls EntityKeys.author / EntityKeys.journal at render time when
-    building deep-link anchors."""
-    order = _script_order()
-    assert "entity-keys.js" in order, "entity-keys.js not loaded from index.html"
-    assert order.index("entity-keys.js") < order.index("paper-detail.js"), (
-        "entity-keys.js must load BEFORE paper-detail.js"
-    )
-
-
 def test_entity_detail_loads_before_author_institution_journal():
     """entity-detail.js defines window.EntityDetail. author-detail /
     institution-detail / journal-detail all call EntityDetail.render()

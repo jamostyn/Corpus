@@ -1,7 +1,7 @@
 """Elsevier PII → DOI at import (extract_metadata, 2026-10-29).
 
 Older Elsevier PDFs print no DOI but carry their PII ("PII:
-S0010-0285(02)00505-4") in /Info or on page 1; johansen-2002 imported
+S0010-0285(02)00505-4") in /Info or on page 1; one imported
 with no metadata at all. Every test names the mistake it catches.
 """
 from __future__ import annotations
@@ -43,7 +43,7 @@ def test_import_uses_the_pii_when_no_doi_is_printed(tmp_path, monkeypatch):
 
 def test_the_registry_gate_refuses_front_matter_figures_and_unknown_dois(monkeypatch):
     """Catches the shared gate letting through journal front matter (how
-    snow-1996 became noauthorshipindicated-2002), a figure DOI, or a DOI
+    a paper once became noauthorshipindicated-2002), a figure DOI, or a DOI
     Crossref does not know — for every DOI source that uses it."""
     records = {"10.1/paper": {"type": "journal-article", "title": ["Rules and exemplars"]},
                "10.1/editors": {"type": "journal-article", "title": ["Psychology, Public Policy, and Law: Editors."]},
@@ -65,7 +65,7 @@ def test_an_ssrn_link_becomes_its_doi():
 
 
 def test_import_uses_the_ssrn_link_when_no_doi_is_printed(tmp_path, monkeypatch):
-    """Catches the SSRN step not running (how the Alonso-Diaz 2011 working
+    """Catches the SSRN step not running (how one working
     paper imported with no metadata, 2026-11-11), or its DOI skipping the
     registry gate."""
     pdf = tmp_path / "x.pdf"

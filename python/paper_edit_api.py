@@ -21,14 +21,15 @@ import datetime as _dt
 import hashlib
 import logging
 import re
-import shutil
 
 from flask import Blueprint, abort, jsonify, request
 
-from _api_common import require_corpus_or_abort
+from _api_common import require_corpus_or_abort, same_paper_or_refuse
 from _api_http import normalize_doi
 from _paths import corpus_root, papers_dir, summaries_dir
-from slug_migration import close_suffix_gap, remove_paper_stores
+from paper_ids import id_of
+from library_lock import SaveRefused, writing
+from slug_migration import PaperMoves
 
 logger = logging.getLogger("corpus.paper_edit")
 
@@ -38,6 +39,10 @@ paper_edit_bp = Blueprint("paper_edit", __name__)
 _SLUG_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,199}$")
 # Shape check only; whether it names a paper is the lookup's job.
 _DOI_SHAPE = re.compile(r"^10\.\d{4,9}/\S+$")
+
+
+def _version(summary: bytes | None) -> str:
+    return hashlib.sha256(summary or b"").hexdigest()
 
 
 def _checked_slug(slug: str) -> str:
@@ -58,14 +63,17 @@ def get_details(slug):
         abort(404, description="summary_missing")
     from _fm import parse_frontmatter
     from paper_details import authors_text
-    fm, _ = parse_frontmatter(md.read_text(encoding="utf-8"))
+    raw = md.read_bytes()
+    fm, _ = parse_frontmatter(raw.decode("utf-8", errors="replace").replace("\r\n", "\n"))
 
     def known(v):
         s = "" if v is None else str(v).strip()
         return "" if s.lower() == "unknown" else s
     return jsonify({"doi": normalize_doi(fm.get("doi")), "title": known(fm.get("title")),
                     "year": known(fm.get("year")), "authors": authors_text(fm),
-                    "venue": known(fm.get("publisher"))})
+                    "venue": known(fm.get("publisher")),
+                    # Which text the form was filled from; the POST sends it back as `base`.
+                    "version": _version(raw), "paper_id": id_of(slug)})
 
 
 @paper_edit_bp.route("/api/paper/<slug>/details", methods=["POST"])
@@ -77,10 +85,17 @@ def set_details(slug):
         abort(404, description="pdf_missing")
     body = request.get_json(silent=True) or {}
 
-    from extract_api import _kick_enrichment, rename_to_canonical
+    from extract_api import _kick_enrichment, replace_summary, summary_bytes
     from extract_metadata import metadata_for_doi
     from paper_details import manual_metadata
-    from prefill_summary import canonical_slug_for, render_summary
+
+    with writing():
+        same_paper_or_refuse(slug)
+        seen = summary_bytes(slug)
+    base = str(body.get("base") or "")
+    if base and base != _version(seen):
+        raise SaveRefused("changed", "This paper's details were changed since this form was opened. Nothing was "
+                                     "saved. What you typed is still here; copy it, close and open Edit details again.")
 
     raw_doi = str(body.get("doi") or "").strip()
     if raw_doi:
@@ -101,17 +116,11 @@ def set_details(slug):
             return jsonify({"error": "bad_details", "message": str(e)}), 400
         via = "manual"
 
-    final_slug, pdf, renamed = rename_to_canonical(slug, pdf, canonical_slug_for(meta),
-                                                   meta.get("doi") or "")
-    target = summaries_dir() / f"{final_slug}.md"
-    # The old summary still holds `added_at` when the slug is unchanged;
-    # after a rename it is gone, so the new one starts a fresh date.
-    target.write_text(render_summary(final_slug, pdf, existing_target=target, meta=meta),
-                      encoding="utf-8")
+    final_slug, renamed, kept = replace_summary(slug, seen, meta)
     _kick_enrichment(final_slug)
     logger.info("paper_details_set slug=%s new_slug=%s via=%s renamed=%s",
                 slug, final_slug, via, renamed)
-    return jsonify({"ok": True, "slug": final_slug, "renamed": renamed,
+    return jsonify({"ok": True, "slug": final_slug, "renamed": renamed, "kept_copy": kept,
                     "previous_slug": slug if renamed else None})
 
 
@@ -137,23 +146,46 @@ def identical_copy(slug: str) -> str | None:
     return None
 
 
+def _new_trash_folder(name: str):
+    """A trash folder nothing is in yet. After a delete the next paper of the
+    group takes over the name, so a second delete within the same second asks
+    for the same folder and would overwrite the first paper's files."""
+    root = corpus_root() / "trash"
+    root.mkdir(parents=True, exist_ok=True)
+    n = 1
+    while True:
+        folder = root / (name if n == 1 else f"{name}-{n}")
+        try:
+            folder.mkdir()
+            return folder
+        except FileExistsError:
+            n += 1
+
+
 @paper_edit_bp.route("/api/paper/<slug>", methods=["DELETE"])
 def delete_paper(slug):
     require_corpus_or_abort()
     _checked_slug(slug)
     pdf = papers_dir() / f"{slug}.pdf"
     md = summaries_dir() / f"{slug}.md"
-    if not pdf.exists() and not md.exists():
-        abort(404, description="paper_missing")
-    keeper = identical_copy(slug)
-    stamp = _dt.datetime.now().strftime("%Y%m%d-%H%M%S")
-    trash = corpus_root() / "trash" / f"{slug}-{stamp}"
-    trash.mkdir(parents=True, exist_ok=True)
-    for f in (pdf, md):
-        if f.exists():
-            shutil.move(str(f), str(trash / f.name))
-    counts = remove_paper_stores(slug, trash, keeper=keeper)
-    renumbered = close_suffix_gap(slug)
+    with writing():
+        if not pdf.exists() and not md.exists():
+            abort(404, description="paper_missing")
+        same_paper_or_refuse(slug)
+        keeper = identical_copy(slug)
+        stamp = _dt.datetime.now().strftime("%Y%m%d-%H%M%S")
+        trash = _new_trash_folder(f"{slug}-{stamp}")
+        try:
+            moves = PaperMoves()
+            counts = moves.remove_paper(slug, trash, keeper=keeper)
+            renumbered = moves.close_suffix_gap(slug)
+            moves.commit()
+        except BaseException:
+            try:
+                trash.rmdir()           # refused: leaves no empty folder behind
+            except OSError:
+                pass
+            raise
     logger.info("paper_deleted slug=%s duplicate_of=%s trash=%s highlights=%d citers=%d "
                 "projects=%d notes=%d", slug, keeper or "none", trash.name,
                 counts["highlights"], counts["citers"], counts["projects"], counts["notes"])

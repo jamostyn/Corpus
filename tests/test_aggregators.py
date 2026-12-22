@@ -158,13 +158,13 @@ def test_detail_endpoints_404_on_unknown_key(client, corpus_dir):
 # ---------- Post-aggregation display-based dedup ----------
 
 
-_DUP_YI_A = """---
-author: Yi, Han Gyol
-authors_full: [Yi H.G.]
+_DUP_OH_A = """---
+author: Oh, Min Seo
+authors_full: [Oh H.G.]
 authors_detailed:
-  - {family: Yi, given: "Han Gyol", institutions: ["The University of Texas at Austin"]}
+  - {family: Oh, given: "Min Seo", institutions: ["University of Northfield"]}
 year: 2023
-title: "A paper by Yi Han Gyol (variant A)"
+title: "A paper by Oh Min Seo (variant A)"
 kind: article
 publisher: "Journal One"
 schema_version: 1
@@ -173,13 +173,13 @@ schema_version: 1
 Body.
 """
 
-_DUP_YI_B = """---
-author: Yi, HanGyol
-authors_full: [Yi H.]
+_DUP_OH_B = """---
+author: Oh, MinSeo
+authors_full: [Oh H.]
 authors_detailed:
-  - {family: Yi, given: "HanGyol", institutions: ["The University of Texas at Austin"]}
+  - {family: Oh, given: "MinSeo", institutions: ["University of Northfield"]}
 year: 2024
-title: "A paper by Yi Han Gyol (variant B)"
+title: "A paper by Oh Min Seo (variant B)"
 kind: article
 publisher: "Journal Two"
 schema_version: 1
@@ -196,30 +196,30 @@ def test_author_dedupe_merges_display_variants(client, corpus_dir):
     `_author_key` uses only the first token of `given`. The
     post-aggregation `_merge_authors_by_display` step catches this
     and merges into one record. Guards the 2026-08-16 fix."""
-    (corpus_dir / "summaries" / "yi-2023.md").write_text(_DUP_YI_A)
-    (corpus_dir / "summaries" / "yi-2024.md").write_text(_DUP_YI_B)
+    (corpus_dir / "summaries" / "oh-2023.md").write_text(_DUP_OH_A)
+    (corpus_dir / "summaries" / "oh-2024.md").write_text(_DUP_OH_B)
     import entities_api
     authors = entities_api._aggregate_authors()
 
-    # Exactly ONE Yi record — not two.
-    yi_keys = [k for k, a in authors.items() if a["family"] == "Yi"]
+    # Exactly ONE Oh record — not two.
+    yi_keys = [k for k, a in authors.items() if a["family"] == "Oh"]
     assert len(yi_keys) == 1, (
-        f"expected one Yi record after display-dedup, got {len(yi_keys)}: {yi_keys}"
+        f"expected one Oh record after display-dedup, got {len(yi_keys)}: {yi_keys}"
     )
-    yi = authors[yi_keys[0]]
+    oh = authors[yi_keys[0]]
     # Both papers merged into this author's papers list.
-    assert sorted(p["slug"] for p in yi["papers"]) == ["yi-2023", "yi-2024"]
+    assert sorted(p["slug"] for p in oh["papers"]) == ["oh-2023", "oh-2024"]
     # Institution preserved (both papers had UT Austin).
-    assert any(i["name"] == "The University of Texas at Austin" for i in yi["institutions"])
+    assert any(i["name"] == "University of Northfield" for i in oh["institutions"])
 
 
-_DUP_YI_DIFF_INST = """---
-author: Yi, HanGyol
-authors_full: [Yi H.]
+_DUP_OH_DIFF_INST = """---
+author: Oh, MinSeo
+authors_full: [Oh H.]
 authors_detailed:
-  - {family: Yi, given: "HanGyol", institutions: ["Stanford University"]}
+  - {family: Oh, given: "MinSeo", institutions: ["Stanford University"]}
 year: 2024
-title: "A DIFFERENT Yi Han Gyol at Stanford"
+title: "A DIFFERENT Oh Min Seo at Stanford"
 kind: article
 publisher: "Journal Three"
 schema_version: 1
@@ -229,18 +229,18 @@ schema_version: 1
 
 def test_author_dedupe_institution_guard(client, corpus_dir):
     """The display-dedup should NOT merge two same-named authors at
-    different institutions. `_author_key` produces "yi-han" for
-    "Han Gyol" and "yi-hangyol" for "HanGyol", so without any
+    different institutions. `_author_key` produces "oh-min" for
+    "Min Seo" and "oh-minseo" for "MinSeo", so without any
     dedup the aggregator gives two records — safe default. With
     dedup + institution guard we keep those two separate whenever
     they're at different universities (guards against name
     collisions between distinct researchers)."""
-    (corpus_dir / "summaries" / "yi-utaustin.md").write_text(_DUP_YI_A)
-    (corpus_dir / "summaries" / "yi-stanford.md").write_text(_DUP_YI_DIFF_INST)
+    (corpus_dir / "summaries" / "oh-utaustin.md").write_text(_DUP_OH_A)
+    (corpus_dir / "summaries" / "oh-stanford.md").write_text(_DUP_OH_DIFF_INST)
     import entities_api
     authors = entities_api._aggregate_authors()
-    yi_keys = [k for k, a in authors.items() if a["family"] == "Yi"]
+    yi_keys = [k for k, a in authors.items() if a["family"] == "Oh"]
     assert len(yi_keys) == 2, (
-        f"expected two separate Yi records (different institutions), "
+        f"expected two separate Oh records (different institutions), "
         f"got {len(yi_keys)}: {yi_keys}"
     )

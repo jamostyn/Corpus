@@ -29,6 +29,7 @@ SHIPPED_ROUTES = {
     "/api/institution/<key>",
     "/api/journals",
     "/api/journal/<key>",
+    "/api/entity-choice",
     "/api/extract",
     "/api/scan",
     "/api/tooltips",
@@ -57,10 +58,16 @@ SHIPPED_ROUTES = {
     "/api/update",
     "/api/update/<action>",
     "/pdf/<slug>",
+    "/api/note/<nid>/export-pdfs",
     "/api/paper/<slug>/export-pdf",
     "/api/paper/<slug>/export-pdf/file",
     "/api/export/state",
     "/api/export/default",
+    "/api/library/refresh",
+    "/api/library/refresh/details",
+    "/api/library/refresh/start",
+    "/api/library/refresh/stop",
+    "/api/library/refresh/dismiss",
 }
 
 

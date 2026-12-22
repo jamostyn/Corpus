@@ -73,7 +73,7 @@
 
   function chromeHeight() {
     let h = 0;
-    for (const sel of [".topbar", "#window-notice", "#update-bar", "#job-progress"]) {
+    for (const sel of [".topbar", "#window-notice", "#connection-notice", "#unsaved-notice", "#update-bar", "#refresh-bar", "#job-progress"]) {
       const el = $(sel);
       if (shown(el)) h += el.getBoundingClientRect().height;
     }

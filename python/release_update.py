@@ -16,6 +16,7 @@ import urllib.error
 from dataclasses import dataclass
 from pathlib import Path
 
+import certificates
 import github_web
 from _version import __version__
 from app_platform import IS_MAC, IS_WIN, UpdateError
@@ -30,6 +31,8 @@ MAX_NEWS_LINES = 60
 CHECK_EVERY_S = 24 * 3600      # the quiet check runs at most once a day
 CLOCK_SLACK_S = 60             # a stamp further in the future means the clock was set back
 NO_NETWORK = "Couldn't reach the update server. Check your internet connection and try again."
+NOT_CONFIRMED = ("Corpus couldn't confirm it was talking to GitHub, so it sent nothing. Check this computer's date "
+                 "and time. A public Wi-Fi sign-in page or security software can also cause this.")
 
 
 @dataclass(frozen=True)
@@ -122,6 +125,10 @@ def _open(url: str):
         raise UpdateError("The update points somewhere that isn't GitHub, so it was refused.") from None
 
 
+def _unreachable(exc: Exception) -> UpdateError:
+    return UpdateError(NOT_CONFIRMED if certificates.is_refusal(exc) else NO_NETWORK)
+
+
 def get_json(url: str) -> dict | None:
     """GitHub's answer as data; None when it says there is nothing there (no release yet)."""
     try:
@@ -131,16 +138,16 @@ def get_json(url: str) -> dict | None:
         if exc.code == 404:
             return None
         raise UpdateError(NO_NETWORK) from None
-    except (OSError, ValueError):   # no network, a timeout, a bad certificate, a broken answer
-        raise UpdateError(NO_NETWORK) from None
+    except (OSError, ValueError) as exc:   # no network, a timeout, a bad certificate, a broken answer
+        raise _unreachable(exc) from None
 
 
 def get_text(url: str) -> str:
     try:
         with _open(url) as reply:
             return reply.read(MAX_TEXT_BYTES).decode("utf-8", "replace")
-    except (OSError, ValueError):
-        raise UpdateError(NO_NETWORK) from None
+    except (OSError, ValueError) as exc:
+        raise _unreachable(exc) from None
 
 
 def newer_release(fetch=None, current: str = __version__, name_for=asset_name) -> Release | None:
@@ -205,9 +212,9 @@ def download(release: Release, folder: Path, progress=lambda done, total: None,
     except UpdateError:
         target.unlink(missing_ok=True)
         raise
-    except urllib.error.URLError:
+    except urllib.error.URLError as exc:
         target.unlink(missing_ok=True)
-        raise UpdateError(NO_NETWORK) from None
+        raise _unreachable(exc) from None
     except OSError as exc:   # a full disk
         target.unlink(missing_ok=True)
         raise UpdateError(f"The update couldn't be saved on this computer ({exc}).") from None

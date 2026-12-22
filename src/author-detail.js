@@ -5,8 +5,6 @@
 // `SRC_ABBR`, `fmtTs`, `tsSpan`, `_relativeTime`.
 // Depends on globals from provenance.js (loaded before this file):
 // `Provenance.badgeFromArr`, `Coverage.inSource`.
-// Depends on globals from entity-keys.js: `EntityKeys.institution`
-// (used for the deep-link on each affiliated institution).
 // Depends on globals from entity-detail.js: `EntityDetail.render` —
 // shared render skeleton for author / institution / journal panes.
 
@@ -18,7 +16,9 @@ async function loadAuthorDetail(key) {
   pane.hidden = false;
   pane.innerHTML = `<p>Loading…</p>`;
   try {
-    state.authorDetail = await api(`/api/author/${encodeURIComponent(key)}`);
+    const got = await api(`/api/author/${encodeURIComponent(key)}`);
+    if (EntityDetail.showChoice(pane, "author", got)) return;
+    state.authorDetail = got;
     renderAuthorDetail();
   } catch (e) {
     pane.innerHTML = `<p class="err">failed to load: ${escHtml(e.message)}</p>`;
@@ -91,12 +91,14 @@ function renderAuthorDetail() {
       <h3 title="Distinct institutions across this author's corpus papers.">Institutions${provFromArr(a.institutions_from)}</h3>
       <ul class="pd-affils-list">
         ${a.institutions.map(inst => {
-          // Wrap the name in a deep-link to the Institutions tab.
-          // ROR ↗ next to it stays external (points to ror.org).
-          const key = EntityKeys.institution(inst.name || "", inst.ror || "");
+          // Deep-link to the Institutions tab with the key the server
+          // sent (no key = plain text). ROR ↗ stays external.
+          const label = inst.key
+            ? `<a href="#" data-open-institution="${escAttr(inst.key)}">${escHtml(inst.name)}</a>`
+            : escHtml(inst.name);
           return `
           <li>
-            <strong><a href="#" data-open-institution="${escAttr(key)}">${escHtml(inst.name)}</a></strong>
+            <strong>${label}</strong>
             ${inst.country_code ? ` <span class="muted">· ${escHtml(Countries.name(inst.country_code))}</span>` : ""}
             ${inst.type         ? ` <span class="muted">· ${escHtml(inst.type)}</span>`         : ""}
             ${inst.ror          ? ` <a href="${escAttr(inst.ror)}" target="_blank" class="muted">ROR ↗</a>` : ""}
@@ -200,6 +202,7 @@ function renderAuthorDetail() {
     ["Topic footprint",        null,                                    null,                                    (enr.x_concepts || []).length > 0,             "author.row.author_topics"],
   ];
   pane.innerHTML = EntityDetail.render({
+    sameness: { kind: "author", rec: a },
     h1: displayName,
     subtitle: a.institutions.length
       ? escHtml(a.institutions[0].name) +

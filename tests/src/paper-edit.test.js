@@ -18,12 +18,14 @@ function load({ confirmAnswer = true, apiImpl } = {}) {
   const pane = { innerHTML: "x", hidden: false };
   const ctx = {
     window: {},
-    state: { selectedSlug: "li-2025-2", detail: { slug: "li-2025-2" } },
+    state: { selectedSlug: "roe-2025-2", detail: { slug: "roe-2025-2" } },
     confirm: () => confirmAnswer,
     api: async (url, opts) => { calls.api.push([url, opts]); return apiImpl ? apiImpl(url, opts) : {}; },
     toast: (m, kind) => calls.toasts.push([m, kind]),
     loadPapers: async () => { calls.loadPapers += 1; },
     loadPaperDetail: async () => {},
+    refreshOpenNote: async () => {},
+    SaveGuard: { headers: (id) => (id ? { "X-Corpus-Paper": id } : {}) },
     $: () => pane,
     escAttr: s => s, escHtml: s => s,
   };
@@ -60,7 +62,7 @@ test("the form shows the server's message, not the bare status", () => {
 test("cancelling the confirm deletes nothing", async () => {
   // Catches the DELETE being sent before (or regardless of) the confirm.
   const { PE, calls } = load({ confirmAnswer: false });
-  await PE.deletePaper("li-2025-2", "T");
+  await PE.deletePaper("roe-2025-2", "T");
   assert.equal(calls.api.length, 0);
 });
 
@@ -68,8 +70,10 @@ test("a confirmed delete clears the open paper and reloads the list", async () =
   // Catches the deleted paper staying on screen (its PDF is gone, so
   // every action on it would 404) or lingering in the list.
   const { PE, ctx, calls, pane } = load();
-  await PE.deletePaper("li-2025-2", "T");
-  assert.equal(calls.api[0][0], "/api/paper/li-2025-2");
+  await PE.deletePaper("roe-2025-2", "T", "p1-2");
+  assert.equal(calls.api[0][0], "/api/paper/roe-2025-2");
+  // Without the id, a name that passed to another paper deletes that paper.
+  assert.equal(calls.api[0][1].headers["X-Corpus-Paper"], "p1-2");
   assert.equal(calls.api[0][1].method, "DELETE");
   assert.equal(ctx.state.selectedSlug, null);
   assert.equal(pane.hidden, true);
@@ -79,16 +83,16 @@ test("a confirmed delete clears the open paper and reloads the list", async () =
 test("deleting a duplicate says which copy the links now open", async () => {
   // Catches a duplicate delete reported like any other: the user would
   // not know their links were moved, or where.
-  const { PE, calls } = load({ apiImpl: () => ({ ok: true, duplicate_of: "li-2025-1" }) });
-  await PE.deletePaper("li-2025-2", "T");
-  assert.match(calls.toasts.at(-1)[0], /li-2025-1/);
+  const { PE, calls } = load({ apiImpl: () => ({ ok: true, duplicate_of: "roe-2025-1" }) });
+  await PE.deletePaper("roe-2025-2", "T");
+  assert.match(calls.toasts.at(-1)[0], /roe-2025-1/);
 });
 
 test("a failed delete leaves the open paper alone", async () => {
   // Catches clearing the selection when the server refused.
   const { PE, ctx, calls } = load({ apiImpl: () => { throw Object.assign(new Error("HTTP 404"), {}); } });
-  await PE.deletePaper("li-2025-2", "T");
-  assert.equal(ctx.state.selectedSlug, "li-2025-2");
+  await PE.deletePaper("roe-2025-2", "T");
+  assert.equal(ctx.state.selectedSlug, "roe-2025-2");
   assert.equal(calls.loadPapers, 0);
   assert.equal(calls.toasts.at(-1)[1], "err");
 });

@@ -187,7 +187,7 @@ const MODES = [
     listUrl: "/api/authors",
     loadPolicy: "lazy",
     linkAttr: "author", linkNoun: "author",
-    searchFields: (r) => [r.family, r.given, r.primary_institution],
+    searchFields: (r) => [r.family, r.given, r.primary_institution, r.other_names],
     searchHint: "name, institution",
     linkId: (r) => r.key,
     linkLabel: (r) => [r.family, r.given].filter(Boolean).join(", ") || r.key,
@@ -195,6 +195,7 @@ const MODES = [
       { key: "name",   label: "Name",             value: (r) => [r.family, r.given].filter(Boolean).join(", ") },
       { key: "papers", label: "Papers in corpus", value: (r) => r.num_papers, numeric: true, defaultDir: "desc" },
       { key: "added_at", label: "Date added", value: (r) => r.added_at, defaultDir: "desc" },
+      { key: "maybe_same", label: "Possibly the same", value: (r) => r.num_possibly_same || 0, numeric: true, defaultDir: "desc" },
     ] },
   { id: "institutions", stateKey: "institutions", filterKey: "institutionFilter", selectedKey: "selectedInstitutionKey",
     listId: "institutions-list", filterId: "institution-filter", detailId: "institution-detail", dataAttr: "data-key",
@@ -202,7 +203,7 @@ const MODES = [
     listUrl: "/api/institutions",
     loadPolicy: "lazy",
     linkAttr: "institution", linkNoun: "institution",
-    searchFields: (r) => [r.name, r.country_code, Countries.name(r.country_code), r.type],
+    searchFields: (r) => [r.name, r.country_code, Countries.name(r.country_code), r.type, r.other_names],
     searchHint: "name, country, type",
     linkId: (r) => r.key,
     linkLabel: (r) => r.name || r.key,
@@ -211,6 +212,7 @@ const MODES = [
       { key: "papers",  label: "Papers in corpus", value: (r) => r.num_papers, numeric: true, defaultDir: "desc" },
       { key: "country", label: "Country",          value: (r) => Countries.name(r.country_code) || r.country_code },
       { key: "added_at", label: "Date added",       value: (r) => r.added_at, defaultDir: "desc" },
+      { key: "maybe_same", label: "Possibly the same", value: (r) => r.num_possibly_same || 0, numeric: true, defaultDir: "desc" },
     ] },
   { id: "journals", stateKey: "journals", filterKey: "journalFilter", selectedKey: "selectedJournalKey",
     listId: "journals-list", filterId: "journal-filter", detailId: "journal-detail", dataAttr: "data-key",
@@ -218,7 +220,7 @@ const MODES = [
     listUrl: "/api/journals",
     loadPolicy: "lazy",
     linkAttr: "journal", linkNoun: "journal",
-    searchFields: (r) => [r.name, r.host_organization, r.venue_type, r.issn],
+    searchFields: (r) => [r.name, r.host_organization, r.venue_type, r.issn, r.other_names],
     searchHint: "name, publisher, ISSN",
     linkId: (r) => r.key,
     linkLabel: (r) => r.name || r.key,
@@ -226,6 +228,7 @@ const MODES = [
       { key: "name",   label: "Name",             value: (r) => r.name },
       { key: "papers", label: "Papers in corpus", value: (r) => r.num_papers, numeric: true, defaultDir: "desc" },
       { key: "added_at", label: "Date added", value: (r) => r.added_at, defaultDir: "desc" },
+      { key: "maybe_same", label: "Possibly the same", value: (r) => r.num_possibly_same || 0, numeric: true, defaultDir: "desc" },
     ] },
   { id: "notes", stateKey: "notes", filterKey: "noteFilter", selectedKey: "selectedNoteId",
     listId: "notes-list", filterId: "note-filter", detailId: "note-detail", dataAttr: "data-note-id",
@@ -617,6 +620,7 @@ function toast(msg, kind) {
 
 async function api(path, opts = {}) {
   const r = await fetch(path, opts);
+  ConnectionNotice.heard(r.headers.get("X-Corpus-Unconfirmed"));
   const ct = r.headers.get("content-type") || "";
   const body = ct.includes("application/json") ? await r.json() : await r.text();
   if (!r.ok) {
@@ -664,7 +668,7 @@ function _loadDevOnly() {
 
   ["/dev_only/bug-reporter.css", "/dev_only/tooltip-editor.css", "/dev_only/planning.css",
    "/dev_only/testing.css", "/dev_only/graph.css", "/dev_only/exploration.css",
-   "/dev_only/classification.css"].forEach(href => {
+   "/dev_only/classification.css", "/dev_only/note-backups.css"].forEach(href => {
     const css = document.createElement("link");
     css.rel = "stylesheet";
     css.href = href;
@@ -688,7 +692,7 @@ function _loadDevOnly() {
      "/dev_only/vendor/three.min.js", "/dev_only/vendor/OrbitControls.js", "/dev_only/orbit-zoom.js",
      "/dev_only/graph-model.js", "/dev_only/graph.js",
      "/dev_only/exploration.js", "/dev_only/classification.js",
-     "/dev_only/classification-network.js"].forEach(src => {
+     "/dev_only/classification-network.js", "/dev_only/note-backups.js"].forEach(src => {
       const s = document.createElement("script");
       s.src = src;
       s.async = false;
@@ -705,7 +709,7 @@ window.state = state;
 // here so we can strip the chrome and mount just the paper detail —
 // user gets a maximized PDF-only window with the full in-viewer
 // toolbar (Highlight, show, Note Mode).
-// A detached window is identified by "<kind>:<id>" — "paper:schunn-2001"
+// A detached window is identified by "<kind>:<id>" — "paper:smith-2001"
 // or "note:1789...". Everything downstream (the Map key, the pywebview
 // bridge, the close-notify event) treats that string as OPAQUE, which
 // is why generalising from a bare paper slug touched almost nothing:
@@ -729,11 +733,6 @@ function _panelHolderOf(kind, id) {
   return null;
 }
 
-/** "paper" / "note" / "document" — what the placeholder calls the thing. */
-function _detachNoun(kind) {
-  return kind === "note" ? "note" : kind === "document" ? "document" : "paper";
-}
-
 /** Is this paper/note being edited in another window?
  *
  *  For a paper that means popped out on its own OR showing in a note
@@ -750,34 +749,20 @@ function isDetachedElsewhere(kind, id) {
  *  A note could be open in a pop-out and the main window at once, so two
  *  editors autosaved over each other (2026-09-21). Papers had this placeholder; notes never did, so a popped-out note
  *  stayed editable in the main window and the two autosaves overwrote
- *  each other. One builder now serves both.
+ *  each other. The words for a PDF are in open-pdfs.js; a note has its own.
  *
  *  The buttons carry the full `<kind>:<id>` key. The paper version used
  *  to send the bare slug to `focus_detached` / `close_detached`, but
  *  launcher.py registers windows under the full key — so under pywebview
  *  "Bring to front" and "Close that window" silently did nothing. */
 function detachedPlaceholderHtml(kind, id) {
-  // Held by a note window's panel: point at THAT window. Offer no Close —
-  // closing it would close the note too, which is not what the button
-  // would appear to do.
-  const holder = kind !== "note" ? _panelHolderOf(kind, id) : null;
-  if (holder) {
-    return `
-    <div class="pd-detached-full">
-      <div class="pdf-detached-placeholder">
-        <p>This ${_detachNoun(kind)} is open in a note's PDF panel.</p>
-        <div class="pdf-detached-actions">
-          <button class="btn primary" data-detach-focus="${escAttr(holder)}">Bring to front</button>
-        </div>
-      </div>
-    </div>`;
-  }
+  // A PDF: where it is, and a way to have it here (open-pdfs.js).
+  if (kind !== "note") return OpenPdfs.placeholderHtml(detachKey(kind, id), OpenPdfs.whereKnown(kind, id) || "window");
   const key = detachKey(kind, id);
-  const noun = _detachNoun(kind);
   return `
     <div class="pd-detached-full">
       <div class="pdf-detached-placeholder">
-        <p>This ${noun} is open in a separate window.</p>
+        <p>This note is open in a separate window.</p>
         <div class="pdf-detached-actions">
           <button class="btn primary" data-detach-focus="${escAttr(key)}">Bring to front</button>
           <button class="btn" data-detach-close="${escAttr(key)}">Close that window</button>
@@ -836,6 +821,8 @@ function _readDetachedHash() {
     id: id || null,
     noteMode: p.get("noteMode") === "1",
     // Where a popped-out note should open scrolled to, or null.
+    // The page a PDF was being read at, or null.
+    page: parseInt(p.get("page") || "", 10) || null,
     place: at >= 0 ? { i: at, f: parseFloat(p.get("atf")) || 0 } : null,
   };
 }
@@ -848,6 +835,7 @@ async function boot() {
     state.detached = detached;
     if (detached.kind === "paper" || detached.kind === "document") {
       state.noteMode = detached.noteMode;
+      state.openAt = { key: detachKey(detached.kind, detached.id), page: detached.page };
       state.paperSubtab = "pdf";
     }
   }
@@ -861,6 +849,7 @@ async function boot() {
     "btn-add":      "btn.add_pdfs",
     "btn-scan":     "btn.scan",
     "btn-settings": "btn.settings",
+    "cfg-refresh-title": "label.refresh_papers",
   };
   for (const [id, key] of Object.entries(topbarTips)) {
     const b = document.getElementById(id);
@@ -901,6 +890,7 @@ async function boot() {
       // show. An empty corpus keeps it up, with the path named.
       if (state.papers.length) hideEmptyState();
       else showEmptyState("empty-corpus");
+      LibraryRefresh.look();        // not awaited: the list is already up
     }
   } else {
     showEmptyState("no-corpus");
@@ -928,13 +918,19 @@ async function openDetached(kind, id) {
   }
   const key = detachKey(kind, id);
   const existing = state.detachedWindows.get(key);
+  // A PDF moves: this window saves its highlights and note cards first. When
+  // they can't be saved it stays, and the bar above it says why.
+  const frame = kind === "note" ? null : OpenPdfs.frameOf(key);
+  const page = frame && OpenPdfs.pageIn(frame);
+  if (kind !== "note" && isDetachedElsewhere(kind, id)) { OpenPdfs.raise(key); return; }
+  if (frame && !(await SaveGuard.settle(frame))) return;
   const nm  = state.noteMode ? "1" : "0";
   // A note opens where the user was reading it (notes.js::noteScrollAnchor).
   const place = (kind === "note" && state.selectedNoteId === id)
     ? noteScrollAnchor(document.getElementById("note-body")) : null;
   const at = place ? `&at=${place.i}&atf=${place.f}` : "";
-  const url = `${location.origin}${location.pathname}#detached=${encodeURIComponent(key)}&noteMode=${nm}${at}`;
-  const title = kind === "note" ? `Corpus — note` : `Corpus — ${id}`;
+  const url = `${location.origin}${location.pathname}#detached=${encodeURIComponent(key)}&noteMode=${nm}${at}${page ? `&page=${page}` : ""}`;
+  const title = `Corpus — ${(kind === "note" && state.noteDetail && state.noteDetail.id === id && state.noteDetail.title) || id}`;
 
   if (_hasPywebviewBridge()) {
     // pywebview: existing entries mean the Python side has a Window
@@ -947,21 +943,24 @@ async function openDetached(kind, id) {
     try {
       res = await window.pywebview.api.open_detached(key, url, title);
     } catch (e) {
+      if (frame) SaveGuard.reopen(frame);
       toast("failed to open window: " + e.message, "err");
       return;
     }
     if (res === "error") {
+      if (frame) SaveGuard.reopen(frame);
       toast("failed to open window", "err");
       return;
     }
+    if (frame) await SaveGuard.letGo(frame);     // marked here while the window was being made
     if (res === "busy") {
       // Already being edited in a note window's panel — send the user
       // there rather than opening a second editor.
-      const holder = kind !== "note" ? _panelHolderOf(kind, id) : null;
-      toast("already open in a note's PDF panel");
-      if (holder) { try { await window.pywebview.api.focus_detached(holder); } catch (_) {} }
+      OpenPdfs.putAway(key, "panel");
+      OpenPdfs.raise(key);
       return;
     }
+    if (res === "other_copy") { OpenPdfs.putAway(key, "copy"); return; }
     // Placeholder ref — real Window lives Python-side. Close is
     // notified via the `corpus-detached-closed` event listener below.
     state.detachedWindows.set(key, true);
@@ -971,10 +970,12 @@ async function openDetached(kind, id) {
 
   // Browser dev-mode fallback.
   if (existing && existing.focus && !existing.closed) { existing.focus(); return; }
+  if (kind !== "note") OpenPdfs.tabFree(kind === "paper" ? "papers" : "documents");
   const win = window.open(url, `corpus-${key}`, "width=1400,height=900");
-  if (!win) { toast("popup blocked — allow popups for Corpus", "err"); return; }
+  if (!win) { toast("popup blocked — allow popups for Corpus", "err"); if (frame) SaveGuard.reopen(frame); return; }
   state.detachedWindows.set(key, win);
   _watchDetachedWindow(key, win);
+  if (frame) await SaveGuard.letGo(frame);
   _afterDetachChange(kind, id);
 }
 
@@ -1006,7 +1007,8 @@ async function openDetachedNote(id) {
 // Re-render whichever pane is showing the thing that just popped out,
 // so it can swap in its "open elsewhere" placeholder.
 function _afterDetachChange(kind, id) {
-  if (kind === "paper" && state.mode === "papers" && state.selectedSlug === id) renderDetail();
+  if (OpenPdfs.isMoving(detachKey(kind, id))) return;   // coming here: drawn when it has arrived
+  if (kind === "paper" && state.selectedSlug === id) refreshPdfPane();
   if (kind === "note" && state.mode === "notes" && state.selectedNoteId === id) {
     // Locking can draw from memory. UNLOCKING must reload from disk: the
     // note was edited in the other window meanwhile, and the copy in
@@ -1016,7 +1018,7 @@ function _afterDetachChange(kind, id) {
     if (isDetachedElsewhere("note", id)) renderNoteDetail();
     else selectNote(id);
   }
-  if (kind === "document" && state.mode === "documents" && state.selectedDocId === id) {
+  if (kind === "document" && state.selectedDocId === id) {
     renderDocumentDetail({ force: true });
   }
 }
@@ -1166,6 +1168,13 @@ function switchMode(id) {
 
 // ---------- Authors list ----------
 
+// A list row whose entry may be the same as another one says so, so open
+// questions can be found from the lists (sort "Possibly the same").
+function maybeSameNote(r) {
+  const n = r.num_possibly_same || 0;
+  return n ? ` · <span class="pd-same-mark" title="Open the entry to answer">possibly the same as ${n} other${n === 1 ? "" : "s"}</span>` : "";
+}
+
 async function loadAuthors() {
   try {
     state.authors = await api(MODES_BY_ID.authors.listUrl);
@@ -1192,7 +1201,7 @@ function renderAuthors() {
           affil ? ' · <em>' + affil + '</em>' : ""
         }${
           typeof a.h_index === "number" ? ` · h-index ${a.h_index}` : ""
-        }</div>
+        }${maybeSameNote(a)}</div>
       </li>
     `;
   }).join("");
@@ -1237,7 +1246,7 @@ function renderInstitutions() {
     return `
       <li data-key="${escAttr(i.key)}" ${i.key === state.selectedInstitutionKey ? 'class="selected"' : ""}>
         <div class="p-title">${escHtml(i.name)}</div>
-        <div class="p-meta">${bits.join(" · ")}</div>
+        <div class="p-meta">${bits.join(" · ")}${maybeSameNote(i)}</div>
       </li>
     `;
   }).join("");
@@ -1294,7 +1303,7 @@ function renderJournals() {
     return `
       <li data-key="${escAttr(j.key)}" ${j.key === state.selectedJournalKey ? 'class="selected"' : ""}>
         <div class="p-title">${escHtml(j.name)}</div>
-        <div class="p-meta">${bits.join(" · ")}</div>
+        <div class="p-meta">${bits.join(" · ")}${maybeSameNote(j)}</div>
       </li>
     `;
   }).join("");
@@ -1394,12 +1403,15 @@ async function addPdfs(files) {
     const ok = res.results.filter(r => r.status === "extracted").length;
     const skipped = res.results.filter(r => r.status === "exists").length;
     const failed = res.results.filter(r => r.status === "failed").length;
+    const busy = res.results.filter(r => r.status === "busy").length;
     const parts = [];
     if (ok)      parts.push(`${ok} extracted`);
     if (skipped) parts.push(`${skipped} already existed`);
     if (failed)  parts.push(`${failed} failed`);
-    toast(parts.join(", ") || "no changes", failed ? "err" : "ok");
+    if (busy)    parts.push(`${busy} not read in because another change was still being saved (Scan again to add them)`);
+    toast(parts.join(", ") || "no changes", failed || busy ? "err" : "ok");
     await loadPapers();
+    PaperEdit.sayKeptCopy(res.results);
   } catch (e) {
     // 409 = an import is already running (the server refuses a second
     // one; two at once raced over the same inbox and made the progress
@@ -1411,6 +1423,7 @@ async function addPdfs(files) {
 }
 
 async function rescan() {
+  if (LibraryRefresh.refuses()) return;
   toast("scanning corpus…");
   // Watch BEFORE awaiting: /api/scan holds its request for the whole
   // import, and the bridge search keeps running after it returns, so
@@ -1424,9 +1437,15 @@ async function rescan() {
     const parts = [];
     if (inbox) parts.push(`${inbox} from inbox`);
     if (back)  parts.push(`${back} backfilled`);
-    toast(total ? `extracted ${total} new paper(s) (${parts.join(", ")})`
-                : "nothing new to extract", "ok");
+    if (res.busy) {
+      toast(`${total ? `extracted ${total} new paper(s); ` : ""}${res.busy} not read in because another ` +
+            "change was still being saved. Scan again to add them.", "err");
+    } else {
+      toast(total ? `extracted ${total} new paper(s) (${parts.join(", ")})`
+                  : "nothing new to extract", "ok");
+    }
     if (total) await loadPapers();
+    PaperEdit.sayKeptCopy(res.inbox_processed);
   } catch (e) {
     if (e.status === 409) toast(e.message);
     else toast("scan failed: " + e.message, "err");
@@ -1545,7 +1564,7 @@ function escAttr(s) {
 
 // ---------- Wire events ----------
 
-$("#btn-add").addEventListener("click", () => $("#pdf-picker").click());
+$("#btn-add").addEventListener("click", () => { if (!LibraryRefresh.refuses()) $("#pdf-picker").click(); });
 $("#pdf-picker").addEventListener("change", (e) => {
   addPdfs(Array.from(e.target.files || []));
   e.target.value = "";  // reset so the same file can be picked again
@@ -1559,6 +1578,7 @@ $("#settings-cancel").addEventListener("click", closeSettings);
 $("#settings-save").addEventListener("click", saveSettings);
 $("#cfg-browse").addEventListener("click", pickCorpusDir);
 ExportPdf.wireSettings();
+LibraryRefresh.wire();
 $("#cfg-default").addEventListener("click", () => {
   // Frontend can't resolve ~, but the server expands it before saving.
   $("#cfg-corpus-dir").value = "~/Documents/Corpus";
@@ -1589,9 +1609,21 @@ for (const m of MODES) {
     listEl.addEventListener("click", (e) => {
       const li = e.target.closest(`li[${m.dataAttr}]`);
       if (!li) return;
-      m.select(li.getAttribute(m.dataAttr));
+      const id = li.getAttribute(m.dataAttr);
+      m.select(id);
+      _raiseIfElsewhere(m, id);
     });
   }
+}
+
+/** A click that opens an item whose PDF is in another window brings that
+ *  window to the front. Only from clicks: stepping through a list with the
+ *  arrow keys, Back and Forward just show where the PDF is. */
+function _raiseIfElsewhere(m, id, highlight) {
+  if (!m.pdfPane || (m.id === "papers" && state.paperSubtab !== "pdf")) return false;
+  if (!isDetachedElsewhere(m.linkAttr, id)) return false;
+  OpenPdfs.raise(detachKey(m.linkAttr, id), highlight);
+  return true;
 }
 $("#btn-new-note").addEventListener("click", createNote);
 $("#btn-new-project").addEventListener("click", createProject);
@@ -1672,7 +1704,20 @@ let _lastViewerGeom = { contentHeight: 0, scrollTop: 0, viewportHeight: 0 };
 // the initial render AND on every card's ResizeObserver — so dragging
 // a textarea taller cascades push-down through the cards below only if
 // they'd otherwise collide, leaving non-colliding ones at their anchor.
-const _noteSaveTimers = new Map();       // highlight id → timeout handle
+const _noteSaveTimers = new Map();       // highlight id → {note, frame, timer}
+/** Cards typed in and not sent to their viewer yet: sent now, and returned
+ *  for a save that can't wait for the viewer's own (save-guard.js). */
+window.takeNoteCardEdits = function takeNoteCardEdits(frame) {
+  const edits = [];
+  for (const [id, t] of [..._noteSaveTimers]) {
+    if (t.frame !== frame) continue;
+    clearTimeout(t.timer);
+    _noteSaveTimers.delete(id);
+    _postToFrame(frame, { type: "update-note", id, note: t.note });
+    edits.push({ id, note: t.note });
+  }
+  return edits;
+};
 const _CARD_GAP = 6;
 let _cardResizeObserver = null;
 let _layoutRAF = null;
@@ -1771,12 +1816,13 @@ function _renderNoteGutter(highlights, opts) {
     if (ta) {
       ta.addEventListener("input", (e) => {
         const id = e.target.dataset.noteId;
-        const val = e.target.value;
-        if (_noteSaveTimers.has(id)) clearTimeout(_noteSaveTimers.get(id));
-        _noteSaveTimers.set(id, setTimeout(() => {
+        const note = e.target.value;
+        const frame = _paperViewerFrame();      // the one this card belongs to, also after a tab change
+        if (_noteSaveTimers.has(id)) clearTimeout(_noteSaveTimers.get(id).timer);
+        _noteSaveTimers.set(id, { note, frame, timer: setTimeout(() => {
           _noteSaveTimers.delete(id);
-          _postToViewer({ type: "update-note", id, note: val });
-        }, 600));
+          _postToFrame(frame, { type: "update-note", id, note });
+        }, 600) });
       });
     }
   });
@@ -1884,12 +1930,13 @@ function _scrollPaperPaneToHighlight(id, tries) {
  *  `pagemode=none`          sidebar (table of contents) starts closed
  *  `annotationEditorMode=-1` pdf.js's own annotation editor off; Corpus
  *                           highlights are drawn by corpus-highlights.js
- *  `noteMode=1`             opt-in, paper pane only */
+ *  `noteMode=1`             opt-in, paper pane only
+ *  `page=N`                 where it was being read before it moved here */
 function pdfViewerSrc(pdfUrl, opts) {
   const o = opts || {};
   return `/vendor/pdfjs/web/viewer.html?file=${encodeURIComponent(pdfUrl)}` +
          `#zoom=page-width&annotationEditorMode=-1&pagemode=none` +
-         (o.noteMode ? "&noteMode=1" : "");
+         (o.noteMode ? "&noteMode=1" : "") + (o.page ? `&page=${Number(o.page)}` : "");
 }
 window.pdfViewerSrc = pdfViewerSrc;
 
@@ -1905,8 +1952,8 @@ function pdfPaneHtml(pdfUrl, title, opts) {
       <div class="pd-subpane pd-subpane-pdf ${state.noteMode ? "note-mode" : ""}"
            ${o.hidden ? "hidden" : ""}>
         <div class="pdf-frame-and-gutter">
-          <iframe class="pdf-viewer"
-                  src="${escAttr(pdfViewerSrc(pdfUrl, { noteMode: state.noteMode }))}"
+          <iframe class="pdf-viewer" data-pdf-key="${escAttr(o.key)}"
+                  src="${escAttr(pdfViewerSrc(pdfUrl, { noteMode: state.noteMode, page: OpenPdfs.takePage(o.key) }))}"
                   title="PDF viewer for ${escAttr(title)}"></iframe>
           <aside class="pdf-note-gutter" aria-label="Note gutter">
             <div class="pdf-note-gutter-empty">
@@ -1938,8 +1985,9 @@ function _paperViewerFrame() {
   return root ? root.querySelector(".pdf-viewer") : null;
 }
 
-function _postToViewer(payload) {
-  const iframe = _paperViewerFrame();
+function _postToViewer(payload) { _postToFrame(_paperViewerFrame(), payload); }
+function _postToFrame(iframe, payload) {
+  if (iframe) SaveGuard.cardSent(iframe, payload);
   if (!iframe || !iframe.contentWindow) return;
   iframe.contentWindow.postMessage({ source: "corpus-shell", ...payload }, "*");
 }
@@ -1978,9 +2026,8 @@ document.querySelector(".tabs").addEventListener("click", (e) => {
 });
 
 // Deep-links across detail panes — clicking a data-open-* link
-// switches to the appropriate tab and selects the target. Keys are
-// produced by EntityKeys.* on the emitting side (see paper-detail.js),
-// matching the backend aggregators' key scheme.
+// switches to the appropriate tab and selects the target. Keys always
+// come from the server (python/identity/), never built on the page.
 document.addEventListener("click", (e) => {
   // Driven by MODES rather than one branch per entity type. Adding a
   // linkable entity is now one `linkAttr` on its MODES entry — the
@@ -2007,6 +2054,8 @@ document.addEventListener("click", (e) => {
       }
       return;
     }
+    // A link to a highlight means the PDF, whichever view was last open.
+    if (entityLink.m.linkAttr === "paper" && entityLink.el.hasAttribute("data-open-highlight")) state.paperSubtab = "pdf";
     switchMode(entityLink.m.id);
     entityLink.m.select(linkId);
     // Docked view: a highlight link still scrolls. A link must
@@ -2016,6 +2065,7 @@ document.addEventListener("click", (e) => {
     // briefly because the viewer has to open the document first, and
     // there is no ready message on the bridge.
     const hid = entityLink.el.getAttribute("data-open-highlight");
+    if (_raiseIfElsewhere(entityLink.m, linkId, hid)) return;
     // _postToViewer follows the live PDF pane, so this works for a
     // document's highlight too once its tab is showing.
     if (hid && (entityLink.m.linkAttr === "paper" || entityLink.m.linkAttr === "document")) {

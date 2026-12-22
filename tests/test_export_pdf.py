@@ -244,6 +244,95 @@ def test_settings_choose_and_clear(client, paper, shell):
     assert client.get("/api/export/state").get_json()["default_dir"] == ""
 
 
+# ---- a note's linked papers ------------------------------------------------
+
+def _note(corpus_dir, nid, slugs):
+    import json
+    body = "".join(f'<p><a data-open-paper="{s}">{s}</a></p>' for s in slugs)
+    (corpus_dir / "notes").mkdir(exist_ok=True)
+    (corpus_dir / "notes" / f"{nid}.json").write_text(json.dumps({"id": nid, "title": "N", "body_html": body}))
+
+
+def _make(corpus_dir, slug, title, pdf=True):
+    (corpus_dir / "summaries" / f"{slug}.md").write_text(
+        f"---\ntitle: {title}\nyear: 2020\nauthors_full: [Smith J]\n---\nb\n")
+    if pdf:
+        (corpus_dir / "papers" / f"{slug}.pdf").write_bytes(PDF)
+
+
+def _post_note(client, nid, **body):
+    return client.post(f"/api/note/{nid}/export-pdfs", json=body, headers=HDR).get_json()
+
+
+def test_note_export_saves_linked_papers_names_skips_and_failures(client, corpus_dir, shell, monkeypatch):
+    """Catches: a batch that skips a paper silently, names files differently from the single
+    export, or stops at the first failure."""
+    _make(corpus_dir, "a-2020", "Alpha")
+    _make(corpus_dir, "b-2020", "Beta", pdf=False)
+    _make(corpus_dir, "c-2020", "Gamma")
+    _note(corpus_dir, "n1", ["a-2020", "b-2020", "c-2020", "gone-2020"])
+    real = export_pdf.copy_pdf
+
+    def flaky(src, folder, name):
+        if "Gamma" in name:
+            raise ExportError("copy_failed", "The copy did not finish (disk full).")
+        return real(src, folder, name)
+    monkeypatch.setattr("export_api.copy_pdf", flaky)
+    r = _post_note(client, "n1")
+    assert r["status"] == "done" and shell.calls == 1
+    assert [p["name"] for p in r["saved"]] == ["Smith - 2020 - Alpha.pdf"]
+    assert (shell.out / "Smith - 2020 - Alpha.pdf").read_bytes() == PDF
+    assert [(p["title"], p["reason"]) for p in r["skipped"]] == [("Beta", "no_pdf"), ("gone-2020", "not_in_library")]
+    assert [p["title"] for p in r["failed"]] == ["Gamma"] and "disk full" in r["failed"][0]["message"]
+    assert r["not_tried"] == 0
+
+
+def test_note_export_same_name_gets_a_number_like_the_single_export(client, corpus_dir, shell):
+    """Catches: a second batch overwriting the first, or two papers with one name clashing."""
+    _make(corpus_dir, "a-2020", "Alpha")
+    _note(corpus_dir, "n1", ["a-2020"])
+    _post_note(client, "n1")
+    r = _post_note(client, "n1")
+    assert r["saved"][0]["name"] == "Smith - 2020 - Alpha (2).pdf"
+
+
+def test_note_export_unusable_folder_stops_and_counts_the_rest(client, corpus_dir, shell, monkeypatch):
+    """Catches: one identical failure printed for every paper."""
+    for s in ("a-2020", "b-2020", "c-2020"):
+        _make(corpus_dir, s, s)
+    _note(corpus_dir, "n1", ["a-2020", "b-2020", "c-2020"])
+
+    def denied(*a):
+        raise ExportError("not_writable", "Corpus is not allowed to save in that folder.")
+    monkeypatch.setattr("export_api.copy_pdf", denied)
+    r = _post_note(client, "n1")
+    assert len(r["failed"]) == 1 and r["not_tried"] == 2
+
+
+def test_note_export_no_links_cancel_and_default(client, corpus_dir, shell):
+    """Catches: a folder dialog for a note with no papers, files after Cancel, or the
+    always-save tick being ignored."""
+    _make(corpus_dir, "a-2020", "Alpha")
+    _note(corpus_dir, "empty", [])
+    assert _post_note(client, "empty")["status"] == "no_papers" and shell.calls == 0
+    _note(corpus_dir, "n1", ["a-2020"])
+    shell.folder = None
+    assert _post_note(client, "n1")["status"] == "cancelled" and list(shell.out.iterdir()) == []
+    shell.folder = shell.out
+    _post_note(client, "n1", make_default=True)
+    assert client.get("/api/export/state").get_json()["default_dir"] == str(shell.out)
+
+
+def test_note_export_refuses_other_sites_and_browser(client, corpus_dir, shell, monkeypatch):
+    """Catches: a batch triggered from another website; a disk write without the desktop shell."""
+    _make(corpus_dir, "a-2020", "Alpha")
+    _note(corpus_dir, "n1", ["a-2020"])
+    assert client.post("/api/note/n1/export-pdfs", json={}).status_code == 403
+    monkeypatch.setattr(config_api, "_bridge", None)
+    assert _post_note(client, "n1")["status"] == "no_dialog"
+    assert list(shell.out.iterdir()) == []
+
+
 # ---- the page --------------------------------------------------------------
 
 _ROOT = Path(__file__).resolve().parent.parent
@@ -263,7 +352,7 @@ def test_page_wiring_and_window_rules():
     assert ".pd-export-row { display: flex; flex-wrap: wrap" in css
     assert "overflow-wrap: anywhere" in css
     assert ".modal-overlay:not([hidden]):not(#settings-modal)" in app
-    assert "hasPdf ? ExportPdf.buttonsHtml" in detail
+    assert "canExport ? ExportPdf.buttonsHtml" in detail and "hasPdf ? ExportPdf" not in detail
 
 
 def test_folder_dialog_is_not_given_a_path_by_the_page():

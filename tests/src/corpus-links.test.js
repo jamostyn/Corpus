@@ -16,8 +16,8 @@ const sandbox = loadInVM(["corpus-links.js"]);
 const CL = sandbox.window.CorpusLinks;
 
 const titleFor = (slug) => ({
-  "collins-2016": "Cognitive Control Over Learning",
-  "blanco-2023":  "Exploration in Category Learning",
+  "adams-2016": "A Study of Rivers",
+  "baker-2023":  "A Study of Harbours",
 }[slug] || slug);
 
 // ---------- both directions are ALWAYS present ----------
@@ -38,9 +38,9 @@ test("returns markup rather than an empty string when there are no links", () =>
 });
 
 test("shows Cited by even when only Cites is populated", () => {
-  // The exact shape reported: turner-2024 cites 2, cited by 0.
+  // The exact shape reported: clark-2024 cites 2, cited by 0.
   const html = CL.render({
-    cites: ["blanco-2023"], citedBy: [], hasDoi: true,
+    cites: ["baker-2023"], citedBy: [], hasDoi: true,
     refCounts: { total: 29, with_doi: 28, linked: 1 },
   });
   assert.match(html, /Cites \(1\)/);
@@ -50,7 +50,7 @@ test("shows Cited by even when only Cites is populated", () => {
 
 test("shows Cites even when only Cited by is populated", () => {
   const html = CL.render({
-    cites: [], citedBy: ["collins-2016"], hasDoi: true,
+    cites: [], citedBy: ["adams-2016"], hasDoi: true,
     refCounts: { total: 40, with_doi: 30, linked: 0 },
   });
   assert.match(html, /Cites \(0\)/);
@@ -72,16 +72,16 @@ test("empty states scope themselves to THIS corpus", () => {
 test("each linked paper is a data-open-paper anchor", () => {
   // Catches: losing the delegation attribute app.js listens for, which
   // would render the links as dead text.
-  const html = CL.render({ cites: ["collins-2016"], citedBy: [], hasDoi: true,
+  const html = CL.render({ cites: ["adams-2016"], citedBy: [], hasDoi: true,
                            refCounts: { total: 1, with_doi: 1, linked: 1 } });
-  assert.match(html, /data-open-paper="collins-2016"/);
+  assert.match(html, /data-open-paper="adams-2016"/);
 });
 
 test("resolved titles are shown with the slug alongside", () => {
-  const html = CL.render({ cites: ["collins-2016"], citedBy: [], hasDoi: true,
+  const html = CL.render({ cites: ["adams-2016"], citedBy: [], hasDoi: true,
                            refCounts: {}, titleFor });
-  assert.match(html, /Cognitive Control Over Learning/);
-  assert.match(html, /collins-2016/);
+  assert.match(html, /A Study of Rivers/);
+  assert.match(html, /adams-2016/);
 });
 
 test("falls back to the slug when no title is known", () => {

@@ -51,8 +51,11 @@ from pathlib import Path
 
 from flask import Blueprint, abort, jsonify, request
 
-from _api_common import require_corpus_or_abort, _walk_summaries
+from _api_common import require_corpus_or_abort, same_paper_or_refuse, _walk_summaries
 from _paths import notes_dir, projects_dir, summaries_dir
+from library_lock import writing
+from paper_ids import id_of
+from safe_write import write_json
 
 logger = logging.getLogger("corpus.projects_api")
 
@@ -141,8 +144,9 @@ def _read_project(path: Path) -> dict | None:
 
 
 def _write_project(data: dict) -> None:
-    p = projects_dir() / f"{data['id']}.json"
-    p.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+    """The caller holds `library_lock.writing()` from its last read of the
+    project: a rename or delete of a paper rewrites projects too."""
+    write_json(projects_dir() / f"{data['id']}.json", data)
 
 
 def _project_path_or_404(pid: str) -> Path:
@@ -213,6 +217,8 @@ def _resolve_members(members: dict) -> dict:
     for kind in _PROJECT_MEMBER_KINDS:
         table = lookup.get(kind, {})
         out[kind] = [table[mid] for mid in members.get(kind, []) if mid in table]
+    for row in out["paper"]:
+        row["paper_id"] = id_of(row["id"])      # sent back when the row is removed
     return out
 
 
@@ -261,7 +267,8 @@ def create_project():
         "created_at": now,
         "updated_at": now,
     }
-    _write_project(data)
+    with writing():
+        _write_project(data)
     logger.info("project_created id=%s title=%r", pid, data["title"])
     return jsonify(data)
 
@@ -285,17 +292,17 @@ def update_project(pid):
     autosave PUTs the whole object, and a project pane doing the same
     would drop members added in another pane since load."""
     require_corpus_or_abort()
-    p = _project_path_or_404(pid)
-    data = _read_project(p)
-    if data is None:
-        abort(404, description="project_missing")
     payload = request.get_json(silent=True) or {}
-    if "title" in payload:
-        data["title"] = (payload["title"] or "").strip() or _UNTITLED
-    if "description" in payload:
-        data["description"] = (payload["description"] or "").strip()
-    data["updated_at"] = _iso_now()
-    _write_project(data)
+    with writing():
+        data = _read_project(_project_path_or_404(pid))
+        if data is None:
+            abort(404, description="project_missing")
+        if "title" in payload:
+            data["title"] = (payload["title"] or "").strip() or _UNTITLED
+        if "description" in payload:
+            data["description"] = (payload["description"] or "").strip()
+        data["updated_at"] = _iso_now()
+        _write_project(data)
     logger.info("project_updated id=%s title=%r", pid, data["title"])
     return jsonify(data)
 
@@ -305,8 +312,8 @@ def delete_project(pid):
     """Deletes the folder, never its contents. Papers and notes are not
     stored here and are unaffected."""
     require_corpus_or_abort()
-    p = _project_path_or_404(pid)
-    p.unlink()
+    with writing():
+        _project_path_or_404(pid).unlink()
     logger.info("project_deleted id=%s", pid)
     return jsonify({"ok": True, "id": pid})
 
@@ -320,11 +327,6 @@ def edit_members(pid):
     tracking prior state.
     """
     require_corpus_or_abort()
-    p = _project_path_or_404(pid)
-    data = _read_project(p)
-    if data is None:
-        abort(404, description="project_missing")
-
     payload = request.get_json(silent=True) or {}
     kind = str(payload.get("kind") or "").strip()
     mid = str(payload.get("id") or "").strip()
@@ -336,18 +338,22 @@ def edit_members(pid):
         abort(400, description="bad_member_id")
     if op not in ("add", "remove"):
         abort(400, description="bad_member_op")
-    if op == "add" and not _member_exists(kind, mid):
-        abort(404, description="member_missing")
-
-    lst = data["members"].setdefault(kind, [])
-    if op == "add":
-        if mid not in lst:
-            lst.append(mid)
-    else:
-        data["members"][kind] = [x for x in lst if x != mid]
-
-    data["updated_at"] = _iso_now()
-    _write_project(data)
+    with writing():
+        data = _read_project(_project_path_or_404(pid))
+        if data is None:
+            abort(404, description="project_missing")
+        if kind == "paper":
+            same_paper_or_refuse(mid)
+        if op == "add" and not _member_exists(kind, mid):
+            abort(404, description="member_missing")
+        lst = data["members"].setdefault(kind, [])
+        if op == "add":
+            if mid not in lst:
+                lst.append(mid)
+        else:
+            data["members"][kind] = [x for x in lst if x != mid]
+        data["updated_at"] = _iso_now()
+        _write_project(data)
     logger.info("project_member_%s id=%s kind=%s member=%s count=%d",
                 op, pid, kind, mid, len(data["members"][kind]))
 

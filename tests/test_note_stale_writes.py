@@ -21,7 +21,7 @@ _SRC = Path(__file__).resolve().parent.parent / "src"
 
 
 def _new_note(client, body="<p>v1</p>"):
-    nid = client.post("/api/notes", json={"title": "Prelims Paper Table"}).get_json()["id"]
+    nid = client.post("/api/notes", json={"title": "Reading Paper Table"}).get_json()["id"]
     r = client.put(f"/api/note/{nid}", json={"body_html": body, "base_revision": 0})
     assert r.status_code == 200
     return nid, r.get_json()["revision"]

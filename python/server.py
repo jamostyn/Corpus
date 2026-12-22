@@ -26,7 +26,7 @@ import sys
 import time
 from pathlib import Path
 
-from flask import Flask, request, send_from_directory
+from flask import Flask, jsonify, request, send_from_directory
 
 # Extract scripts live in python/extract/; put them on sys.path so
 # `import _paths`, `import oa_enrichment`, etc. resolve.
@@ -47,8 +47,11 @@ import paper_edit_api  # noqa: E402
 import projects_api  # noqa: E402
 import cite_api      # noqa: E402
 import export_api    # noqa: E402
+import library_refresh_api  # noqa: E402
 import progress      # noqa: E402
+from library_lock import SaveRefused  # noqa: E402
 import updates_api   # noqa: E402
+import certificates  # noqa: E402
 
 logger = logging.getLogger("corpus.server")
 
@@ -151,6 +154,15 @@ if IS_DEV:
         return resp
 
 
+@app.after_request
+def _name_unconfirmed_services(resp):
+    """Tell the page which services failed the certificate check (src/connection-notice.js).
+    On every answer, because the lookup may have run in the background."""
+    if (request.path or "").startswith("/api/"):
+        resp.headers["X-Corpus-Unconfirmed"] = ",".join(certificates.unconfirmed_hosts())
+    return resp
+
+
 # ---------- Blueprint registration ----------
 
 app.register_blueprint(config_api.config_bp)
@@ -167,6 +179,13 @@ app.register_blueprint(paper_edit_api.paper_edit_bp)
 app.register_blueprint(progress.progress_bp)
 app.register_blueprint(updates_api.updates_bp)
 app.register_blueprint(export_api.export_bp)
+app.register_blueprint(library_refresh_api.library_refresh_bp)
+
+
+@app.errorhandler(SaveRefused)
+def _save_refused(e):
+    """Nothing was written; the page shows the words."""
+    return jsonify({"error": e.error, "description": e.description}), 409
 
 
 # ---------- Dev-only surfaces ----------
@@ -222,6 +241,11 @@ if IS_DEV:
     try:
         from dev_only import client_errors as _dev_client_errors  # noqa: E402
         _dev_client_errors.register(app)
+    except Exception:
+        pass
+    try:
+        from dev_only import note_backups as _dev_note_backups  # noqa: E402
+        _dev_note_backups.register(app)
     except Exception:
         pass
     # Static assets under /dev_only/ (bug reporter JS, CSS, etc.).

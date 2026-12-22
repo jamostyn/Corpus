@@ -55,6 +55,7 @@ from filestamp import is_racy
 from _api_http import normalize_doi
 from extract_references import parse_references_section
 from pdf_refs_merge import build_pdf_lookup, enrich, pdf_only
+from workspace_shared.paper_links import link_papers
 
 logger = logging.getLogger("corpus.citations")
 
@@ -180,45 +181,23 @@ def build_index() -> CitationIndex:
 
 
 def _build_index_uncached() -> CitationIndex:
-    idx = CitationIndex()
-    parsed: list[tuple[str, list]] = []
-
+    paper_dois: dict[str, str] = {}
+    ref_dois: dict[str, list] = {}
+    paper_meta: dict[str, dict] = {}
     for slug, fm, body in _walk_summaries():
-        doi = normalize_doi(fm.get("doi"))
-        if doi:
-            idx.doi_to_slugs.setdefault(doi, []).append(slug)
-        idx.paper_meta[slug] = {
+        paper_dois[slug] = fm.get("doi")
+        paper_meta[slug] = {
             "author": str(fm.get("author") or "").strip(),
             "year":   str(fm.get("year") or "").strip(),
             "title":  str(fm.get("title") or "").strip(),
         }
-        parsed.append((slug, parse_references_section(body)))
-    for slugs in idx.doi_to_slugs.values():
-        slugs.sort()
+        ref_dois[slug] = [ref.doi for ref in parse_references_section(body)]
 
-    for slug, refs in parsed:
-        with_doi = 0
-        cited: set[str] = set()
-        for ref in refs:
-            rdoi = normalize_doi(ref.doi)
-            if not rdoi:
-                continue
-            with_doi += 1
-            for target in idx.doi_to_slugs.get(rdoi, ()):
-                # A paper "citing itself" is a duplicate-DOI artifact,
-                # not a real edge. Drop it rather than drawing a
-                # self-loop.
-                if target != slug:
-                    cited.add(target)
-        idx.outgoing[slug] = sorted(cited)
-        idx.ref_counts[slug] = {
-            "total": len(refs), "with_doi": with_doi, "linked": len(cited),
-        }
-        for target in cited:
-            idx.incoming.setdefault(target, []).append(slug)
-
-    for slug in idx.incoming:
-        idx.incoming[slug] = sorted(set(idx.incoming[slug]))
+    # The DOI matching itself is the shared part (workspace_shared.paper_links).
+    links = link_papers(paper_dois, ref_dois)
+    idx = CitationIndex(doi_to_slugs=links.doi_to_ids, outgoing=links.outgoing,
+                        incoming=links.incoming, ref_counts=links.ref_counts,
+                        paper_meta=paper_meta)
 
     dupes = idx.duplicate_dois
     if dupes:

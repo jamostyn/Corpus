@@ -43,7 +43,7 @@ def test_every_highlight_mutation_is_inside_the_undo_funnel():
     """Catches: a mutation site that bypasses commitHighlights.
 
     This is THE invariant. There are five places that change the
-    highlight set (add, recolour, same-colour remove, subsume-on-
+    highlight set (add, recolor, same-color remove, subsume-on-
     overlap, erase, right-click remove). If one mutates directly, the
     snapshot is not taken and Undo silently reverts to a stale state —
     or worse, reverts a DIFFERENT action than the one the user just
@@ -89,10 +89,10 @@ def test_undo_is_single_level():
 def test_the_clone_is_deep_enough_to_capture_a_recolour():
     """Catches: a shallow array copy.
 
-    Recolouring mutates `highlight.color` on an object that is already
+    Recoloring mutates `highlight.color` on an object that is already
     in the array. `[...state.highlights]` copies the references, so the
-    'snapshot' would carry the NEW colour and undo would be a no-op for
-    the recolour case specifically — the subtlest of the five."""
+    'snapshot' would carry the NEW color and undo would be a no-op for
+    the recolor case specifically — the subtlest of the five."""
     src = _src()
     fn = src[src.index("function cloneHighlights()"):
              src.index("function commitHighlights(")]

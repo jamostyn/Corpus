@@ -67,7 +67,7 @@ def test_a_title_set_in_mixed_sizes_keeps_every_word(monkeypatch):
 def test_title_lines_in_near_equal_sizes_stay_together(monkeypatch):
     """Catches a two-line title splitting into two half-candidates when
     its lines differ slightly in size — the 17.1pt / 16.6pt pair measured
-    on knowlton-1993, whose extracted title was "Learning Categories:"."""
+    on a real PDF, whose extracted title was "Learning Categories:"."""
     _fake_page(monkeypatch, [
         [("The Learning of Categories: Parallel Brain Systems", 17.1)],
         [("for Item Memory and Category Knowledge", 16.6)],
@@ -79,7 +79,7 @@ def test_title_lines_in_near_equal_sizes_stay_together(monkeypatch):
 
 
 def test_words_stored_without_spaces_are_separated_by_their_gaps():
-    """Catches both ways of joining spans wrong. knowlton-1993 stores each
+    """Catches both ways of joining spans wrong. One real PDF stores each
     word as its own span with no space characters, and a bare join gave
     "TheLearningofCategories:"; a blanket " " join would instead split a
     small-caps word ("T" + "HE") that sits flush."""
@@ -169,7 +169,7 @@ def test_a_doi_found_by_title_gets_the_full_three_source_lookup(no_network, monk
 
 
 def test_a_work_with_no_doi_is_recorded_from_its_own_ids(no_network, monkeypatch):
-    """Catches treating "no DOI" as "not found". bjork-1992 exists in
+    """Catches treating "no DOI" as "not found". One such paper exists in
     OpenAlex (W2595422523, 450 citations) and S2, with no DOI anywhere;
     their records are the only way to identify it."""
     monkeypatch.setattr(em, "openalex_search_by_title", lambda t, year=None: {
@@ -189,7 +189,7 @@ def test_a_work_with_no_doi_is_recorded_from_its_own_ids(no_network, monkeypatch
 
 
 def test_journal_front_matter_is_not_accepted_as_the_paper():
-    """Catches the snow-1996 corruption: a PDF with the journal's editors
+    """Catches a real corruption: a PDF with the journal's editors
     page bundled in resolved to "Psychology, Public Policy, and Law:
     Editors." and was renamed noauthorshipindicated-2002. Also catches the
     guard growing broad enough to reject real titles."""
@@ -202,7 +202,7 @@ def test_journal_front_matter_is_not_accepted_as_the_paper():
 
 
 def test_a_title_search_landing_on_front_matter_is_refused(no_network, monkeypatch):
-    """Catches the second snow-1996 corruption: the masthead line went in
+    """Catches the second such corruption: the masthead line went in
     as the title, Crossref's title search returned the journal's
     "…: Editors." page, and the guard on the DOI-scan step never saw it.
     Every exit from _resolve_by_title must be checked."""
@@ -215,7 +215,7 @@ def test_a_title_search_landing_on_front_matter_is_refused(no_network, monkeypat
 
 
 def test_a_supplement_doi_resolves_to_its_paper():
-    """Catches the Taatgen 2013 import: the PDF prints the APA supplement
+    """Catches a real import: the PDF prints the APA supplement
     DOI (…/a0033138.supp) beside the paper's, the supplement won, and the
     paper imported as "Supplemental Material for The Nature and Transfer
     of Cognitive Skills" under the slug 2013-19654-001."""

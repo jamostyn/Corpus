@@ -1,8 +1,8 @@
 """Which printed DOI is the paper's own (extract_metadata, 2026-11-11).
 
-Weichart et al. (2022) prints the DOI of the Meier & Blair (2013)
-dataset it reuses above its own DOI on page 1; both scored alike and
-the import filed the PDF as meier-2013. Every test names the mistake
+A PDF printed the DOI of a dataset it reuses above its own DOI on
+page 1; both scored alike and the import filed the PDF as the
+dataset's paper. Every test names the mistake
 it catches.
 """
 from __future__ import annotations
@@ -38,11 +38,11 @@ def _offline(monkeypatch, ranked):
 
 def test_a_cited_dataset_doi_above_the_papers_own_does_not_win(tmp_path, monkeypatch):
     """Catches the import taking the first registered DOI on the page when
-    it belongs to a paper the PDF only cites (how Weichart 2022 became
-    meier-2013)."""
+    it belongs to a paper the PDF only cites (how a PDF was once filed as
+    the dataset's paper)."""
     pdf = _pdf(tmp_path, ["As Within, so Without, as Above, so Below: Common Mechanisms Can",
                           "Support Between- and Within-Trial Category Learning Dynamics",
-                          "Data made available by Meier and Blair (2013) at https://doi.org/" + CITED,
+                          "Data made available by the original authors at https://doi.org/" + CITED,
                           "https://doi.org/" + OWN])
     _offline(monkeypatch, [CITED, OWN])
     assert E.extract_metadata(pdf)["doi"] == OWN

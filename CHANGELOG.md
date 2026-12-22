@@ -7,6 +7,40 @@ This repository was started over in December 2026. Versions 0.4.5 and
 older were published before that: their entries stay below as history,
 but their downloads and tags are no longer on the Releases page.
 
+## 0.6.0 — 2026-12-22
+
+- **Security: please update.** All versions from 0.1.0 to 0.5.0 are affected. When Corpus could not check that it was really talking to Crossref, OpenAlex or Semantic Scholar, it looked papers up anyway. On a computer where the app found no list of trusted certificate issuers, that was every lookup. On an unsafe network, someone could have read your saved Semantic Scholar key or, from 0.4.0, your OpenAlex key. We know of no case where this happened, but Corpus keeps no record that would show it. If you are worried, make a new key at the service and save it in Settings. If you never saved a key, there was none to read.
+
+- Corpus now brings its own list of trusted issuers. If a service still can't be checked, Corpus stops, sends nothing, and tells you which service it was. A key is also no longer passed on when a service redirects a lookup to another address.
+
+- When a PDF's saved highlights can't be read as it opens, Corpus says so, and a new highlight is added to the old ones. In versions up to 0.5.0 it could replace them all.
+
+- A window opened before a paper was renamed or renumbered can no longer save highlights or details onto another paper, and a note open meanwhile keeps its links right. The PDF viewer says when highlights could not be saved and tries again. If you open another paper meanwhile, Corpus keeps them until you close the window and names the paper in a bar.
+
+- Re-extract, Edit details, Delete, Add PDFs, Scan and Refresh take turns, so none can undo another's save. If a paper changed while its details were being looked up, Corpus says so and overwrites nothing. Two copies of Corpus open on the same library take turns too.
+
+- A full disk or a crash no longer leaves an empty or cut-off file. Deleting or renaming a paper happens completely or not at all, and a damaged file is never saved over.
+
+- Re-extract and Edit details keep a copy of a summary file that holds text you wrote in it, in `backups/summaries` in your library folder.
+
+- A failed upload no longer blocks Add PDFs and Scan until a restart.
+
+- **Refresh.** When an update makes Corpus keep more about each paper, a bar says how many of your papers are out of date and offers Refresh. Nothing starts until you click. Refresh looks the papers up at Crossref and OpenAlex by DOI or title and rewrites their summary files: it fills in only what is missing (now: publisher, journal ID, author IDs) and removes affiliation names that older versions copied between co-authors. Each file is backed up before it is changed, in `backups` in your library folder. You can stop and carry on later, and at the end it lists what was filled in, not found or failed. It is also in Settings. If you also use an older version on the same library, Re-extract there copies the affiliation names in again.
+
+- A PDF is now open in one window at a time. Opening it again brings that window to the front, at the highlight you clicked. The main window says where the PDF is and offers Show it here, which saves, closes the other view and opens it at the same page. The last words of a highlight's note are also saved when you close the window.
+
+- "Open PDF" is now "Open PDF outside Corpus". It opens in your web browser, where your highlights don't show. They can only be edited in Corpus.
+
+- Authors, institutions and journals are matched by their ids first (ORCID, ROR, ISSN), so one person or journal no longer shows up several times, and two people with the same name are no longer merged. When a name alone can't decide, the page asks "Possibly the same as …" with Same and Different buttons, and every answer can be undone.
+
+- Co-authors who share a surname keep their own institutions, and an institution lists only the papers that name it.
+
+- The paper page shows the journal as "Journal" (or "Published in") and the real publisher as "Publisher".
+
+- Export PDF and Export to… also show in the Paper info tab of a note's side panel.
+
+- Notes have an Export linked papers… button: it saves the PDF of every paper the note links into a folder you choose, and lists what was saved, skipped (no PDF) or failed.
+
 ## 0.5.0 — 2026-12-14
 
 - Back and Forward keys: Cmd+[ and Cmd+] on a Mac, Alt+Left and Alt+Right on Windows. They no longer act while you are typing.
@@ -50,10 +84,10 @@ but their downloads and tags are no longer on the Releases page.
 
 Mac only for now; the Windows download stays 0.4.2.
 
-- Notes: linking a paper inserts its slug (e.g. `pan-2025-1`) instead of
+- Notes: linking a paper inserts its slug (e.g. `doe-2025-1`) instead of
   its title; the picker still lists papers by title.
 - Notes: a highlight link says the paper's slug and the highlight's page
-  (`pan-2025-1, p. 4`) instead of the highlighted text.
+  (`doe-2025-1, p. 4`) instead of the highlighted text.
 - Note tables can be wider than the note: drag the right edge past the
   edge and the note scrolls along.
 - Back now goes back on the first press after opening a tab or following
