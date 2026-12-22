@@ -8,6 +8,7 @@
 // with the DOI field empty, the typed title / year / authors / venue are
 // used as they are. The server owns both rules and the field formats
 // (GET …/details returns the starting values in the shapes it reads).
+// Both send the paper's id (save-guard.js): the name may be another paper's by now.
 
 const PaperEdit = (() => {
   // What the form sends: a DOI alone, or the typed details without one.
@@ -79,14 +80,17 @@ const PaperEdit = (() => {
       try {
         const res = await api(`/api/paper/${encodeURIComponent(slug)}/details`, {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(detailsPayload(values)),
+          headers: SaveGuard.headers(cur.paper_id, { "Content-Type": "application/json" }),
+          // `base`: which saved text the form was filled from.
+          body: JSON.stringify({ ...detailsPayload(values), base: cur.version }),
         });
         close();
         state.selectedSlug = res.slug;
         toast(res.renamed ? `saved, renamed → ${res.slug}` : "saved", "ok");
+        sayKeptCopy(res);
         await loadPapers();
         await loadPaperDetail(res.slug);
+        await refreshOpenNote();
       } catch (e) {
         save.disabled = false;
         const err = $m("#pe-error");
@@ -97,12 +101,22 @@ const PaperEdit = (() => {
     $m("#pe-doi").focus();
   }
 
-  async function deletePaper(slug, title) {
+  // The old summary held the person's own text; it is replaced, a copy is kept.
+  // Takes one answer, or the list an import gives.
+  function sayKeptCopy(res) {
+    const kept = [].concat(res || []).map(r => r.kept_copy).filter(Boolean);
+    if (kept.length) {
+      alert("An old summary held text or fields Corpus does not write itself. It was replaced; " +
+            "the whole old file is kept in your library folder as:\n" + kept.join("\n"));
+    }
+  }
+
+  async function deletePaper(slug, title, paperId) {
     if (!confirm(`Delete "${title || slug}"? Its files move to the library's trash folder. `
                  + `Note links to it move to an identical copy if there is one; otherwise they become plain text.`)) return;
     let res;
     try {
-      res = await api(`/api/paper/${encodeURIComponent(slug)}`, { method: "DELETE" });
+      res = await api(`/api/paper/${encodeURIComponent(slug)}`, { method: "DELETE", headers: SaveGuard.headers(paperId) });
     } catch (e) {
       toast("delete failed: " + errorText(e), "err");
       return;
@@ -118,8 +132,9 @@ const PaperEdit = (() => {
       ? `deleted duplicate; links now open ${res.duplicate_of}`
       : "paper deleted", "ok");
     await loadPapers();
+    await refreshOpenNote();
   }
 
-  return { openEdit, deletePaper, detailsPayload, errorText };
+  return { openEdit, deletePaper, detailsPayload, errorText, sayKeptCopy };
 })();
 window.PaperEdit = PaperEdit;

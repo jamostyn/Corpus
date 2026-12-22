@@ -93,6 +93,8 @@ def corpus_dir(tmp_path):
     # caches exist to avoid, reintroduced as test flakiness.
     _api_common.clear_summary_cache()
     citations.clear_index_cache()
+    from identity.index import clear_index_cache
+    clear_index_cache()
     _paths.set_corpus_root(tmp_path)
     _paths.ensure_corpus_layout()
     (tmp_path / "notes").mkdir(exist_ok=True)

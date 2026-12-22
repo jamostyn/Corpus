@@ -19,6 +19,7 @@ last_extracted: 2026-08-16T20:00:00
 citation_count: 42000
 citation_count_as_of: 2026-08-16T20:00:00
 schema_version: corpus-v0.1
+record_version: 2
 metadata_source: crossref
 refs_source: crossref+ss
 volume: 47

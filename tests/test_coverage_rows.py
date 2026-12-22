@@ -47,6 +47,7 @@ NOT_A_COVERAGE_FIELD = {
     "last_extracted": "local timestamp",
     "citation_count_as_of": "timestamp for citation_count",
     "schema_version": "file format version",
+    "record_version": "which fields Corpus knew to save (record_versions.py)",
     "metadata_source": "which resolver won",
     "refs_source": "which source the reference list came from",
     "needs_doi": "extraction flag",
@@ -64,7 +65,7 @@ NOT_A_COVERAGE_FIELD = {
     "tldr_model": "detail of TLDR",
     "embedding": "vector behind the Embedding row (checked via embedding_model)",
     "is_oa": "boolean mirror of OA status",
-    "host_organization_lineage": "detail of Publisher organization",
+    "host_organization_lineage": "detail of Publisher",
     "fulltext_origin": "detail of Full-text availability",
     "component_number": "rare Crossref bibliographic extension",
     "event_name": "conference metadata, shown in the meta grid",
@@ -73,6 +74,8 @@ NOT_A_COVERAGE_FIELD = {
     # Identifiers, not information streams.
     "ss_paper_id": "Semantic Scholar identifier",
     "oa_paper_id": "OpenAlex identifier",
+    "issn_l": "detail of ISSN (the journal's linking ISSN, used to match journals)",
+    "oa_source_id": "OpenAlex identifier of the journal",
 }
 # Families written from a loop: `<field>_from` provenance lines and the
 # flattened SS external ids (`ss_arxiv_id`, `ss_pubmed_id`, …).

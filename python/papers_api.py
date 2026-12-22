@@ -12,7 +12,7 @@ Owns:
       GET /api/paper/<slug>                  — full paper detail + link_keys
       GET /pdf/<slug>                        — serve the PDF file
       GET /api/paper/<slug>/highlights       — user highlights (JSON)
-      POST /api/paper/<slug>/highlights      — replace highlights
+      POST /api/paper/<slug>/highlights      — save changed highlights
       POST /api/paper/<slug>/reveal[/<kind>] — open OS file manager to the file
 
 Uses the canonical key helpers from `entities_api` so paper-detail
@@ -32,19 +32,20 @@ from _api_common import (
     _fm_dict,
     _parse_json_block,
     _read_summary,
-    _strip_quotes,
     _walk_summaries,
+    entity_index,
     require_corpus_or_abort,
+    same_paper_or_refuse,
     summary_paths,
 )
 from _paths import highlights_dir, papers_dir, pdf_refs_dir, summaries_dir
 from bridges_api import bridges_for_slug
 from citations import build_index, normalize_doi, resolve_references
 from citers import citers_path
-from highlights_store import clean_highlights, load_highlights
-from highlights_store import save_highlights as save_highlights_file
+from highlights_store import load_highlights, save_posted
+from paper_ids import id_of
 from pdf_refs_merge import load_or_extract
-from entities_api import _author_key, _institution_key, _journal_key
+from identity.index import paper_links
 
 logger = logging.getLogger("corpus.papers_api")
 
@@ -175,6 +176,8 @@ def paper_detail(slug):
         slug, papers_dir() / f"{slug}.pdf", pdf_refs_dir())
     return jsonify({
         "slug":        slug,
+        # Sent back with every save that names this paper (paper_ids).
+        "paper_id":    id_of(slug),
         "frontmatter": fm,
         "body":        body,
         "references":  resolve_references(
@@ -194,70 +197,36 @@ def paper_detail(slug):
         # uncomputed cache yields computed: False so the panel can say
         # "not computed yet" rather than "no connections".
         "bridges":     bridges_for_slug(slug),
-        "pdf_url":     f"/pdf/{slug}" if (papers_dir() / f"{slug}.pdf").exists() else None,
+        "pdf_url":     pdf_url(slug),
         # Canonical deep-link keys — computed here using the exact same
         # helpers the aggregators use, so the frontend never has to guess.
         # (An earlier attempt to compute these client-side drifted on
         # some publisher shapes and 404'd on click.)
-        "link_keys": _paper_link_keys(fm),
+        "link_keys": _paper_link_keys(slug, fm),
         "stores":    {name: has(slug) for name, has in PAPER_STORES.items()},
     })
 
 
-def _paper_link_keys(fm: dict) -> dict:
-    """Compute the deep-link keys for every entity referenced by a paper's
-    frontmatter, using the same helpers the aggregators use. Result:
+def _paper_link_keys(slug: str, fm: dict) -> dict:
+    """Keys for every author, institution and journal link on the paper
+    page, parallel to the stored lists ("" = nothing to open), plus the
+    reconciled author line-up:
 
-        {
-          "journal":              str,   # "" if publisher unknown
-          "authors_detailed":     [str, ...],   # parallel to fm.authors_detailed
-          "authors_detailed_insts": [[str, ...], ...],   # per-author insts
-          "oa_authors":           [str, ...],   # parallel to fm.oa_authors
-          "oa_authors_insts":     [[str, ...], ...],
-        }
-    """
-    # Journal key from publisher + ISSN, matching _aggregate_journals.
-    pub = str(fm.get("publisher") or "").strip()
-    journal = ""
-    if pub and pub.lower() != "unknown":
-        issns_raw = fm.get("issn") or []
-        if isinstance(issns_raw, str): issns_raw = [issns_raw]
-        issns = [_strip_quotes(x).upper() for x in issns_raw if _strip_quotes(x)]
-        journal = _journal_key(pub, issns)
+        {"journal": str,
+         "authors_detailed": [str], "authors_detailed_insts": [[str]],
+         "oa_authors": [str], "oa_authors_insts": [[str]],
+         "authors_reconciled": [{key, family, given, orcid, position, ...,
+                                 institutions: [{key, name, ror, ...}]}]}
 
-    def _author_keys(entries, has_ror):
-        author_ks, insts_ks = [], []
-        for a in entries:
-            if not isinstance(a, dict):
-                author_ks.append("")
-                insts_ks.append([])
-                continue
-            author_ks.append(_author_key(a.get("family", ""), a.get("given", "")))
-            insts = a.get("institutions") or []
-            row = []
-            for i in insts:
-                if isinstance(i, dict) and has_ror:
-                    row.append(_institution_key(i.get("name", ""), i.get("ror", "")))
-                elif isinstance(i, str):
-                    row.append(_institution_key(i, ""))
-                else:
-                    row.append("")
-            insts_ks.append(row)
-        return author_ks, insts_ks
+    From the same library index the lists use (identity.index), so a
+    link always opens the entry the list shows."""
+    return paper_links(entity_index(), slug, fm, _parse_json_block(fm.get("oa_authors")))
 
-    ad = fm.get("authors_detailed") or []
-    if not isinstance(ad, list): ad = []
-    oa = _parse_json_block(fm.get("oa_authors"))
-    ad_k, ad_i = _author_keys(ad, has_ror=False)
-    oa_k, oa_i = _author_keys(oa, has_ror=True)
 
-    return {
-        "journal":                journal,
-        "authors_detailed":       ad_k,
-        "authors_detailed_insts": ad_i,
-        "oa_authors":             oa_k,
-        "oa_authors_insts":       oa_i,
-    }
+def pdf_url(slug: str) -> str | None:
+    """Where the page gets the PDF, or None without one. It carries the
+    paper's id, so the viewer opened at it can prove which paper it shows."""
+    return f"/pdf/{slug}?paper={id_of(slug)}" if (papers_dir() / f"{slug}.pdf").exists() else None
 
 
 @papers_bp.route("/pdf/<slug>")
@@ -273,26 +242,28 @@ def serve_pdf(slug):
 def get_highlights(slug):
     """Return the paper's saved highlights. Stored at
     <corpus>/highlights/<slug>.json — outside summaries/ so re-extract
-    can't wipe them. Empty list when file doesn't exist yet."""
+    can't wipe them. Empty list when file doesn't exist yet, also when it
+    can't be read (then `unreadable` is true). `pdf_url` is for a page that
+    has only the slug (a note's PDF panel)."""
     require_corpus_or_abort()
-    return jsonify(load_highlights(highlights_dir() / f"{slug}.json"))
+    return jsonify({**load_highlights(highlights_dir() / f"{slug}.json"), "pdf_url": pdf_url(slug)})
 
 
 @papers_bp.route("/api/paper/<slug>/highlights", methods=["POST"])
 def save_highlights(slug):
-    """Replace this paper's highlight list. Frontend is the source of
-    truth during a session — it mutates locally and POSTs the full
-    state after each highlight add/change/delete (debounced ~200ms)."""
+    """Save what changed in this paper's highlights (see
+    `highlights_store.save_posted`). Refused (409) when the viewer's paper no
+    longer has this name, when the stored list can't be read, or when a whole
+    list leaves out a stored highlight."""
     require_corpus_or_abort()
-    data = request.get_json(silent=True) or {}
-    hls = data.get("highlights") or []
-    if not isinstance(hls, list):
-        return jsonify({"error": "highlights must be a list"}), 400
-    # Same cleaning as a document's — see highlights_store.
-    clean = clean_highlights(hls)
-    save_highlights_file(highlights_dir() / f"{slug}.json", clean)
-    logger.info("highlights_saved slug=%s count=%d", slug, len(clean))
-    return jsonify({"ok": True, "count": len(clean)})
+    try:
+        # Same cleaning as a document's — see highlights_store.
+        count = save_posted(highlights_dir() / f"{slug}.json", request.get_json(silent=True) or {},
+                            before=lambda: same_paper_or_refuse(slug, required=True))
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    logger.info("highlights_saved slug=%s count=%d", slug, count)
+    return jsonify({"ok": True, "count": count})
 
 
 @papers_bp.route("/api/paper/<slug>/reveal", methods=["POST"])

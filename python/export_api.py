@@ -2,6 +2,7 @@
 
   POST /api/paper/<slug>/export-pdf   {where: "default"|"choose", make_default}
   GET  /api/paper/<slug>/export-pdf/file   the same PDF as a browser download
+  POST /api/note/<nid>/export-pdfs    {make_default}: every paper the note links, into one chosen folder
   GET  /api/export/state              default folder + whether a folder dialog exists
   POST /api/export/default            {action: "choose"|"clear"}
 
@@ -21,22 +22,19 @@ from __future__ import annotations
 
 import logging
 from pathlib import Path
-from urllib.parse import urlsplit
 
 from flask import Blueprint, abort, jsonify, request, send_file
 
 import config_api
-from _api_common import _read_summary, require_corpus_or_abort
+from _api_common import _read_summary, own_page_only as _own_page_only, require_corpus_or_abort
 from _paths import papers_dir, summaries_dir
 from export_pdf import ExportError, copy_pdf, export_file_name
+from notes_api import linked_paper_slugs, read_note
 
 logger = logging.getLogger("corpus.export")
 export_bp = Blueprint("export", __name__)
 
 CONFIG_KEY = "export_dir"
-# The page's own requests carry this; a form or image on another site cannot add it.
-PAGE_HEADER = "X-Corpus-Page"
-_OWN_HOSTS = {"127.0.0.1", "localhost", "::1"}
 
 
 def default_dir() -> str:
@@ -49,19 +47,6 @@ def has_dialog() -> bool:
     return config_api._bridge is not None
 
 
-def _own_page_only() -> None:
-    """403 unless the request comes from this app's own page."""
-    if urlsplit("//" + (request.host or "")).hostname not in _OWN_HOSTS:
-        abort(403, description="not_own_page")
-    origin = request.headers.get("Origin")
-    if origin and origin.rstrip("/") != request.host_url.rstrip("/"):
-        abort(403, description="not_own_page")
-    if request.headers.get("Sec-Fetch-Site", "same-origin") not in ("same-origin", "none"):
-        abort(403, description="not_own_page")
-    if request.method != "GET" and request.headers.get(PAGE_HEADER) != "1":
-        abort(403, description="not_own_page")
-
-
 def _paper(slug: str) -> tuple[dict, Path]:
     """(front matter, PDF path) of a paper, 404 when it has no summary or PDF."""
     require_corpus_or_abort()
@@ -70,6 +55,11 @@ def _paper(slug: str) -> tuple[dict, Path]:
     if got is None or not pdf.is_file():
         abort(404, description="pdf_missing")
     return got[0], pdf
+
+
+def _copy_paper(fm: dict, pdf: Path, slug: str, folder: str) -> Path:
+    """The one way a paper's PDF is copied out (single export and a note's batch)."""
+    return copy_pdf(pdf, folder, export_file_name(fm, slug, folder))
 
 
 def _pick_folder() -> str | None:
@@ -141,7 +131,7 @@ def export_pdf(slug):
             return jsonify({"status": "need_folder", "reason": "missing",
                             "folder": folder, "has_dialog": has_dialog()})
     try:
-        made = copy_pdf(pdf, folder, export_file_name(fm, slug, folder))
+        made = _copy_paper(fm, pdf, slug, folder)
     except ExportError as e:
         logger.info("export_pdf_failed slug=%s code=%s", slug, e.code)
         return jsonify({"status": "failed", "code": e.code, "message": str(e),
@@ -151,6 +141,56 @@ def export_pdf(slug):
     logger.info("export_pdf slug=%s default=%s", slug, not choose)
     return jsonify({"status": "saved", "folder": str(made.parent), "name": made.name,
                     "path": str(made), "default_dir": default_dir()})
+
+
+# A folder that cannot be used fails every paper the same way: stop there.
+_FOLDER_LEVEL = {"folder_missing", "not_writable"}
+
+
+@export_bp.route("/api/note/<nid>/export-pdfs", methods=["POST"])
+def export_note_pdfs(nid):
+    """Copy the PDF of every paper the note links into one folder the person
+    picks in the native dialog. Answers 200 with a `status`: done (lists
+    `saved`, `skipped` for papers with no PDF or no longer in the library,
+    `failed`, `not_tried`), no_papers, cancelled or no_dialog."""
+    _own_page_only()
+    require_corpus_or_abort()
+    slugs = linked_paper_slugs(read_note(nid).get("body_html") or "")
+    if not has_dialog():
+        return jsonify({"status": "no_dialog"})
+    if not slugs:
+        return jsonify({"status": "no_papers"})
+    folder = _pick_folder() or ""
+    if not folder:
+        return jsonify({"status": "cancelled"})
+    saved, skipped, failed = [], [], []
+    for i, slug in enumerate(slugs):
+        got = _read_summary(summaries_dir() / f"{slug}.md")
+        title = str((got[0].get("title") if got else "") or slug)
+        pdf = papers_dir() / f"{slug}.pdf"
+        if got is None:
+            skipped.append({"slug": slug, "title": title, "reason": "not_in_library"})
+        elif not pdf.is_file():
+            skipped.append({"slug": slug, "title": title, "reason": "no_pdf"})
+        else:
+            try:
+                saved.append({"slug": slug, "title": title,
+                              "name": _copy_paper(got[0], pdf, slug, folder).name})
+            except ExportError as e:
+                failed.append({"slug": slug, "title": title, "code": e.code, "message": str(e)})
+                if e.code in _FOLDER_LEVEL:
+                    return _note_answer(nid, folder, saved, skipped, failed, len(slugs) - i - 1)
+    default = (request.get_json(silent=True) or {}).get("make_default") is True
+    if default and saved:
+        _save_default(folder)
+    return _note_answer(nid, folder, saved, skipped, failed, 0)
+
+
+def _note_answer(nid, folder, saved, skipped, failed, not_tried):
+    logger.info("export_note_pdfs note=%s saved=%d skipped=%d failed=%d not_tried=%d", nid,
+                len(saved), len(skipped), len(failed), not_tried)
+    return jsonify({"status": "done", "folder": folder, "saved": saved, "skipped": skipped,
+                    "failed": failed, "not_tried": not_tried, "default_dir": default_dir()})
 
 
 @export_bp.route("/api/paper/<slug>/export-pdf/file", methods=["GET"])

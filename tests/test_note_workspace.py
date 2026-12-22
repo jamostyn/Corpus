@@ -71,7 +71,7 @@ def test_the_detached_hash_round_trips_kind_and_id():
     script = f"""
 const DETACH_KINDS = {kinds.group(1)};
 {fn}
-const cases = ["note:abc", "paper:schunn-2001", "schunn-2001", "", "bogus:x", "notes"];
+const cases = ["note:abc", "paper:hart-2001", "hart-2001", "", "bogus:x", "notes"];
 const out = {{}};
 for (const c of cases) {{
   global.location = {{ hash: "#detached=" + encodeURIComponent(c) }};
@@ -85,10 +85,10 @@ console.log(JSON.stringify(out));
     assert r.returncode == 0, r.stderr
     got = json.loads(r.stdout)
     assert got["note:abc"] == ["note", "abc"]
-    assert got["paper:schunn-2001"] == ["paper", "schunn-2001"]
+    assert got["paper:hart-2001"] == ["paper", "hart-2001"]
     # A bare slug is a paper — windows popped out by an older build
     # must keep working.
-    assert got["schunn-2001"] == ["paper", "schunn-2001"]
+    assert got["hart-2001"] == ["paper", "hart-2001"]
     assert got[""] == [None, None]
     # An unknown kind falls back to paper rather than rendering nothing.
     assert got["bogus:x"] == ["paper", "x"]
@@ -170,11 +170,11 @@ def test_the_highlight_attribute_survives_a_save():
     A stripped attribute is invisible until the next autosave, then the
     link silently degrades. This is the exact failure the notes parity
     test was written for, and a new link shape has to go through it."""
-    html = ('<a href="#" class="note-entity-link" data-open-paper="schunn-2001" '
+    html = ('<a href="#" class="note-entity-link" data-open-paper="hart-2001" '
             'data-open-highlight="hl-42">quoted</a>')
     out = _sanitize_note_html(html)
     assert 'data-open-highlight="hl-42"' in out
-    assert 'data-open-paper="schunn-2001"' in out
+    assert 'data-open-paper="hart-2001"' in out
 
 
 def test_a_highlight_id_that_could_escape_the_corpus_is_rejected():

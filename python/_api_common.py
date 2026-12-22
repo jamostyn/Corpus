@@ -13,14 +13,72 @@ blueprint. What lives here:
 from __future__ import annotations
 
 import json
+import logging
 import threading
 from pathlib import Path
 
-from flask import abort
+from urllib.parse import parse_qs, urlsplit
+
+from flask import abort, request
 
 from _fm import parse_frontmatter
 from filestamp import is_racy
 from _paths import corpus_root, summaries_dir
+import paper_ids
+from library_lock import SaveRefused
+
+logger = logging.getLogger("corpus.api_common")
+
+
+# The page's own requests carry this; a form or image on another site cannot add it.
+PAGE_HEADER = "X-Corpus-Page"
+_OWN_HOSTS = {"127.0.0.1", "localhost", "::1"}
+
+
+def own_page_only() -> None:
+    """403 unless the request comes from this app's own page: this
+    server's own address (Host, Origin, Sec-Fetch-Site) and, for anything
+    but GET, the page's header. For routes that write outside the usual
+    edits (export copies, library clean-ups)."""
+    if urlsplit("//" + (request.host or "")).hostname not in _OWN_HOSTS:
+        abort(403, description="not_own_page")
+    origin = request.headers.get("Origin")
+    if origin and origin.rstrip("/") != request.host_url.rstrip("/"):
+        abort(403, description="not_own_page")
+    if request.headers.get("Sec-Fetch-Site", "same-origin") not in ("same-origin", "none"):
+        abort(403, description="not_own_page")
+    if request.method != "GET" and request.headers.get(PAGE_HEADER) != "1":
+        abort(403, description="not_own_page")
+
+
+def _paper_id_sent() -> str:
+    """The id of the paper the page thinks it is saving: the header its own
+    code sends, else the PDF viewer's address (`?file=/pdf/<slug>?paper=<id>`)."""
+    sent = request.headers.get("X-Corpus-Paper", "").strip()
+    if not sent:
+        file = parse_qs(urlsplit(request.referrer or "").query).get("file", [""])[0]
+        sent = parse_qs(urlsplit(file).query).get("paper", [""])[0]
+    return sent
+
+
+def same_paper_or_refuse(slug: str, required: bool = False) -> None:
+    """Refuse a save from a window whose paper no longer has this name.
+    Called inside `library_lock.writing()`, before anything is written.
+    `required`: a save that says no paper id is refused too."""
+    sent = _paper_id_sent()
+    if not sent:
+        if required:
+            raise SaveRefused("paper_id_missing", "Not saved: open the paper again from the paper list.")
+        logger.info("paper_id_not_sent slug=%s path=%s", slug, request.path)
+        return
+    if sent == paper_ids.id_of(slug):
+        return
+    now = paper_ids.slug_of(sent)
+    logger.warning("save_refused_other_paper slug=%s now=%s", slug, now or "gone")
+    raise SaveRefused("paper_changed",
+                      (f"Not saved: the paper shown here is now called {now}. " if now else
+                       "Not saved: the paper shown here was deleted or renamed. ")
+                      + "Open it again from the paper list.")
 
 
 def require_corpus_or_abort() -> None:
@@ -184,3 +242,14 @@ def _parse_json_block(v):
         except Exception:
             return []
     return []
+
+
+def entity_index() -> dict:
+    """The library's authors, institutions and journals (identity.index),
+    rebuilt when any summary or the person's answers change. One result
+    for the lists, the detail pages and the paper page's links."""
+    from identity.index import fingerprint, library_index
+    paths = summary_paths()
+    return library_index(lambda: ((slug, fm) for slug, fm, _b in _walk_summaries()),
+                         fingerprint(paths))
+

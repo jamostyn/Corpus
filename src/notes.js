@@ -28,6 +28,7 @@ async function loadNotes() {
       state.selectedNoteId = null;
       state.noteDetail = null;
     }
+    if (document.querySelector("#note-detail .note-conflict")) return;   // holds words not saved yet
     if (state.selectedNoteId) renderNoteDetail();
     else $("#note-detail").innerHTML = _noteEmptyStateHtml();
   } catch (e) {
@@ -195,6 +196,8 @@ function renderNoteDetail(host) {
           ? `<button class="btn" id="btn-note-pick-hl">Link highlight</button>`
           : `<button class="btn" id="btn-note-popout" data-note-id="${escAttr(n.id)}">${NEW_WINDOW_LABEL} ⧉</button>`}
         <button class="btn" id="btn-note-shared-citers" disabled>Shared citers</button>
+        <button class="btn" id="btn-note-export-pdfs" disabled
+                title="${escAttr(tt("btn.export_linked"))}">Export linked papers…</button>
         <div class="note-settings">
           <button type="button" class="btn" id="btn-note-settings"
                   aria-haspopup="menu" aria-expanded="false">Settings</button>
@@ -211,6 +214,7 @@ function renderNoteDetail(host) {
         </div>
       </div>
     </div>
+    <div class="pd-export-msg" hidden></div>
     <div class="note-toolbar" id="note-toolbar" role="toolbar" aria-label="Formatting">
       ${toolbar}
     </div>
@@ -222,6 +226,9 @@ function renderNoteDetail(host) {
   `;
 
   _wireNoteEditor(n);
+  // Dev-only per-note backups (src/dev_only/note-backups.js): told on
+  // every render which note this window shows. Absent in a shipped build.
+  if (window.NoteBackups) window.NoteBackups.mount(pane, n);
 }
 
 function _wireNoteEditor(n) {
@@ -241,8 +248,12 @@ function _wireNoteEditor(n) {
   // more papers, re-checked on every edit (scheduleSave). Saves first,
   // so the server reads the links on screen.
   const scBtn = $("#btn-note-shared-citers");
+  const exBtn = $("#btn-note-export-pdfs");
+  ExportPdf.wireNote(exBtn, pane, n.id, () => flushNoteSave());
   const scSync = () => {
-    scBtn.disabled = SharedCiters.linkedCount(body) < SharedCiters.MIN_PAPERS;
+    const linked = SharedCiters.linkedCount(body);
+    scBtn.disabled = linked < SharedCiters.MIN_PAPERS;
+    exBtn.disabled = linked < 1;
   };
   scSync();
   scBtn.addEventListener("click", async () => {
@@ -366,7 +377,8 @@ function _wireNoteEditor(n) {
     const bar = document.createElement("div");
     bar.className = "note-conflict";
     bar.innerHTML = `
-      <span>This note was changed in another window. What you see here is <strong>not saved</strong>.</span>
+      <span>This note was changed since you opened it: in another window, or because a paper it links to was
+      renamed or deleted. What you see here is <strong>not saved</strong>.</span>
       <button type="button" class="btn" data-conflict="load">Load the saved version</button>
       <button type="button" class="btn" data-conflict="keep">Keep mine</button>`;
     pane.querySelector(".note-head").after(bar);
@@ -374,14 +386,18 @@ function _wireNoteEditor(n) {
       const which = ev.target.closest("[data-conflict]")?.dataset.conflict;
       if (which === "keep") {
         await commitSave(true);                     // explicit overwrite, user's choice
+        // The server may have moved links to renamed papers; show the text it
+        // saved, or the next autosave would put the old links back.
+        if (!conflict && state.noteDetail && state.noteDetail.id === n.id) _showAgain();
       } else if (which === "load") {
         conflict = false;
         state.noteDetail = await api(url);
-        renderNoteDetail(state.detached && state.detached.kind === "note"
-                         ? document.getElementById("nw-note") : undefined);
+        _showAgain();
       }
     });
   };
+  const _showAgain = () => renderNoteDetail(state.detached && state.detached.kind === "note"
+    ? document.getElementById("nw-note") : undefined);
 
   // Initialise this note's history snapshot from the current state.
   _historyInit(n.id, title, body);
@@ -712,6 +728,20 @@ function _wireNoteSettings(root, onDelete) {
   if (del) del.addEventListener("click", () => { setOpen(false); onDelete(); });
 }
 // ---- end note settings dropdown
+
+/** Reload the open note after papers were renamed, renumbered or deleted:
+ *  the server rewrote its links. An editor holding unsaved words (the bar is
+ *  up) is left alone. */
+async function refreshOpenNote() {
+  const n = state.noteDetail;
+  if (!n || document.querySelector("#note-detail .note-conflict")) return;
+  try {
+    const now = await api(`/api/note/${encodeURIComponent(n.id)}`);
+    if (state.noteDetail !== n || now.revision === n.revision) return;
+    state.noteDetail = now;
+    renderNoteDetail();
+  } catch (_) { /* the next save will say what is wrong */ }
+}
 
 async function createNote() {
   if (!state.config?.corpus_dir) { toast("pick a corpus dir first", "err"); return; }
@@ -1538,7 +1568,7 @@ function _restoreCaret(body, savedRange) {
 }
 
 /** What a highlight link says: the slug and the highlight's page
- *  ("pan-2025-1, p. 4"), not the quote (2026-11-12). The slug alone when
+ *  ("doe-2025-1, p. 4"), not the quote (2026-11-12). The slug alone when
  *  the page is unknown. */
 function _highlightLinkLabel(slug, page) {
   const p = Number(page);

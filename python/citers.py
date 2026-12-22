@@ -6,7 +6,7 @@ WHAT IS STORED
 through `fetch_and_store`: the info panel's button (one paper), every
 import (the papers it just added), and
 `backfill()` over the whole corpus. The corpus-wide run was ~3,000
-OpenAlex requests at 742 papers, PRISMA alone ~530, which is why the
+OpenAlex requests at 742 papers, one paper alone ~530, which is why the
 import only fetches what it added.
 
 Rows are compact arrays under a declared `fields` list rather than one
@@ -45,7 +45,7 @@ FIELDS = ["openalex_id", "doi", "year", "title"]
 PHASE = "Fetching citers"
 
 # Parsed files, keyed by path, validated on (mtime_ns, size) — the same
-# rule as the summary cache. PRISMA's file is several MB; re-parsing it on
+# rule as the summary cache. The largest file is several MB; re-parsing it on
 # every paper click would cost more than the rest of the panel together.
 _CACHE: dict[str, tuple[int, int, dict]] = {}
 
@@ -173,7 +173,7 @@ def _stored_for(slug: str, doi: str) -> bool:
 
     A store follows its slug through a rename, but a re-extract can also
     change the DOI, and then the stored citers belong to a different
-    work. Taatgen 2013 (2026-09-25) had first resolved to its APA
+    work. A paper (2026-09-25) had first resolved to its APA
     supplement; after the fix its store still held the supplement's
     citers, and existence alone read as "done". An unreadable store
     counts as not stored, so it is fetched again rather than trusted."""

@@ -14,25 +14,48 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+from library_lock import SaveRefused, writing
+from safe_write import write_json
 
-def load_highlights(path: Path) -> dict:
-    """`{"highlights": [...]}` from `path`, or an empty list when the file
-    is missing or unreadable — a corrupt file must not stop the PDF from
-    opening."""
-    if not path.exists():
+
+def parse_highlights(raw: bytes) -> dict | None:
+    """The stored `{"highlights": [...]}`, or None when it can't be read.
+    A file with nothing in it holds no highlights."""
+    if not raw.strip():
         return {"highlights": []}
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-        return data if isinstance(data, dict) else {"highlights": []}
-    except Exception:
+        data = json.loads(raw.decode("utf-8"))
+    except ValueError:
+        return None
+    if not isinstance(data, dict) or not isinstance(data.get("highlights", []), list):
+        return None
+    data.setdefault("highlights", [])
+    return data
+
+
+def _stored(path: Path) -> dict | None:
+    try:
+        return parse_highlights(path.read_bytes())
+    except FileNotFoundError:
         return {"highlights": []}
+    except OSError:
+        return None
+
+
+def load_highlights(path: Path) -> dict:
+    """`{"highlights": [...]}` from `path`. A file that can't be read must
+    not stop the PDF from opening: it gives an empty list and
+    `"unreadable": true`, and nothing is saved over it."""
+    data = _stored(path)
+    if data is None:
+        return {"highlights": [], "unreadable": True}
+    return data
 
 
 def clean_highlights(hls: list) -> list[dict]:
     """Drop empty entries and coerce every field's type.
 
-    The viewer is the source of truth during a session and POSTs its whole
-    list after each change; this is the only check between it and disk."""
+    This is the only check between a page and the disk."""
     clean: list[dict] = []
     for h in hls:
         if not isinstance(h, dict):
@@ -62,7 +85,35 @@ def clean_highlights(hls: list) -> list[dict]:
     return clean
 
 
-def save_highlights(path: Path, clean: list[dict]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps({"highlights": clean}, indent=2, ensure_ascii=False),
-                    encoding="utf-8")
+def save_posted(path: Path, data: dict, before=lambda: None) -> int:
+    """Save what a page sent; how many highlights there are then. Either
+    `changes` (new or changed ones) and `removed` (ids), which leave every
+    other stored highlight alone: what Corpus's own pages send. Or
+    `highlights`, the whole list; refused when it leaves out a stored one,
+    because its sender (a page from before `changes`) may never have had it:
+    only `removed` takes one away. ValueError when a list is missing or
+    something else.
+    `before` runs inside the lock, ahead of the write."""
+    whole = "changes" not in data
+    if not isinstance(data.get("highlights") if whole else data["changes"], list) or \
+            not isinstance(data.get("removed", []), list):
+        raise ValueError("highlights must be a list")
+    clean, removed = clean_highlights(data["highlights" if whole else "changes"]), {str(i) for i in data.get("removed", [])}
+    with writing():
+        before()
+        stored = _stored(path)
+        if stored is None:
+            raise SaveRefused("highlights_unreadable",
+                              f"The saved highlights file ({path.parent.name}/{path.name}) can't be read, so it was "
+                              "left as it is and this change was not saved. Move or repair that file, then open the PDF again.")
+        kept = [(h, h.get("id") if isinstance(h, dict) else None) for h in stored["highlights"]]
+        if whole and not {str(i) for _, i in kept} <= {h["id"] for h in clean}:
+            raise SaveRefused("highlights_left_out",
+                              "This window does not have all of this PDF's saved highlights, so nothing was changed. "
+                              "Open the PDF again to see them.")
+        if not whole:
+            new = {h["id"]: h for h in clean}
+            clean = [new.pop(i, h) for h, i in kept if i not in removed] + list(new.values())
+        path.parent.mkdir(parents=True, exist_ok=True)
+        write_json(path, {"highlights": clean})
+    return len(clean)

@@ -8,9 +8,26 @@
 </head>
 <body>
   <div id="window-notice" class="window-notice" hidden></div>
+  <!-- A service that failed the certificate check (connection-notice.js). -->
+  <div id="connection-notice" class="window-notice" role="alert" hidden>
+    <div class="wn-text"></div>
+    <button class="btn ghost" id="cn-copy">Copy</button>
+    <button class="btn ghost" id="cn-dismiss">Dismiss</button>
+  </div>
+  <!-- Highlights of a PDF already left that could not be saved (save-guard.js). -->
+  <div id="unsaved-notice" class="window-notice" role="alert" hidden>
+    <div class="wn-text"></div>
+    <button class="btn ghost" id="unsaved-now">Save now</button>
+    <button class="btn ghost" id="unsaved-dismiss">Dismiss</button>
+  </div>
   <!-- New versions of Corpus (updates.js). In the page flow: it pushes the
        rest down and never lies over anything. -->
   <div id="update-bar" class="update-bar" role="status" aria-live="polite" hidden></div>
+  <!-- Papers saved before an update added details (library-refresh.js). -->
+  <div id="refresh-bar" class="update-bar" role="status" aria-live="polite" hidden>
+    <div class="ub-text"><span id="refresh-bar-text"></span><div class="ub-detail" id="refresh-bar-detail" hidden></div></div>
+    <div class="ub-buttons" id="refresh-bar-buttons"></div>
+  </div>
   <header class="topbar">
     <div class="brand">Corpus</div>
     <div class="navarrows">
@@ -168,6 +185,15 @@
              highlights and documents, in subfolders here. Any folder works;
              <code>Documents/Corpus</code> is a good choice.</p>
         </div>
+        <div class="field" role="group" aria-labelledby="cfg-refresh-title">
+          <label id="cfg-refresh-title">Refresh papers</label>
+          <div class="update-row">
+            <span class="update-status" id="cfg-refresh-line" role="status"></span>
+            <span class="ub-buttons" id="cfg-refresh-buttons"></span>
+          </div>
+          <p class="hint">Fills in missing details from Crossref and OpenAlex and removes wrongly copied affiliation
+             names. Backs up each changed file first. Acts now, without Save.</p>
+        </div>
         <div class="field">
           <label for="cfg-theme">Appearance</label>
           <select id="cfg-theme">
@@ -235,7 +261,7 @@
       <header class="modal-header"><h2 id="export-title">Export PDF</h2></header>
       <div class="modal-body" id="export-body">
         <p role="alert" id="export-note" hidden></p>
-        <p>Pick a folder to save a copy of this paper in. The paper in your library is not changed.</p>
+        <p id="export-intro">Pick a folder to save a copy of this paper in. The paper in your library is not changed.</p>
         <label class="export-tick"><input type="checkbox" id="export-tick"> Always save exports in this folder</label>
       </div>
       <footer class="modal-footer">
@@ -296,19 +322,22 @@
   <script src="history.js"></script>
   <script src="window-size.js"></script>
   <script src="window-fit.js"></script>
-  <script src="entity-keys.js"></script>
   <script src="entity-detail.js"></script>
   <script src="corpus-links.js"></script>
   <script src="citers.js"></script>
   <script src="shared-citers.js"></script>
   <script src="collapsible.js"></script>
   <script src="window-notice.js"></script>
+  <script src="connection-notice.js"></script>
   <script src="updates.js"></script>
   <script src="key-dialog.js"></script>
   <script src="export-pdf.js"></script>
+  <script src="library-refresh.js"></script>
   <script src="vendor/citeproc/citeproc.js"></script>
   <script src="cite.js"></script>
   <script src="cite-ui.js"></script>
+  <script src="save-guard.js"></script>
+  <script src="open-pdfs.js"></script>
   <script src="paper-detail.js"></script>
   <script src="paper-edit.js"></script>
   <script src="author-detail.js"></script>

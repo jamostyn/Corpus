@@ -23,11 +23,21 @@ def _hl(**over):
     return h
 
 
+def _save(client, corpus_dir, url, **kw):
+    """Save as the viewer does: with the id of the paper it shows."""
+    slug = url.split("/")[3]
+    pdf = corpus_dir / "papers" / f"{slug}.pdf"
+    if not pdf.exists():
+        pdf.write_bytes(b"%PDF-1.4 stub")
+    paper_id = client.get(url).get_json()["pdf_url"].split("paper=")[1]
+    return client.post(url, headers={"X-Corpus-Paper": paper_id}, **kw)
+
+
 def test_highlight_round_trip_preserves_all_fields(client, corpus_dir):
     """Catches: a field being dropped or renamed in save_highlights'
     sanitization block. Every key the frontend sends for a plain
     highlight must come back byte-identical after a save/load cycle."""
-    r = client.post("/api/paper/smith-2023/highlights",
+    r = _save(client, corpus_dir, "/api/paper/smith-2023/highlights",
                     json={"highlights": [_hl()]})
     assert r.status_code == 200
     assert r.get_json()["count"] == 1
@@ -53,7 +63,7 @@ def test_anchored_note_survives_round_trip(client, corpus_dir):
     a data-loss bug invisible to any test that only checks the route
     exists."""
     note = "Tulving's claim only holds when retrieval cues overlap encoding."
-    client.post("/api/paper/smith-2023/highlights",
+    _save(client, corpus_dir, "/api/paper/smith-2023/highlights",
                 json={"highlights": [_hl(note=note)]})
     got = client.get("/api/paper/smith-2023/highlights").get_json()["highlights"]
     assert got[0]["note"] == note
@@ -71,7 +81,7 @@ def test_note_absent_vs_empty_stays_distinguishable(client, corpus_dir):
     The gutter uses absent-vs-present to decide whether to render a
     card at all, so collapsing absent into "" would spawn an empty
     card beside every highlight the user never annotated."""
-    client.post("/api/paper/smith-2023/highlights", json={"highlights": [
+    _save(client, corpus_dir, "/api/paper/smith-2023/highlights", json={"highlights": [
         _hl(id="none"),                  # no note key at all
         _hl(id="blank", note=""),        # explicit empty note
         _hl(id="filled", note="real"),   # note with content
@@ -90,7 +100,7 @@ def test_explicit_null_note_is_treated_as_absent(client, corpus_dir):
     The guard is `if "note" in h and h.get("note") is not None`. Drop
     the None check and `str(None)` writes the literal text "None" into
     the note, which then renders as a note card reading "None"."""
-    client.post("/api/paper/smith-2023/highlights",
+    _save(client, corpus_dir, "/api/paper/smith-2023/highlights",
                 json={"highlights": [_hl(note=None)]})
     got = client.get("/api/paper/smith-2023/highlights").get_json()["highlights"]
     assert "note" not in got[0]
@@ -103,7 +113,7 @@ def test_long_note_is_not_truncated(client, corpus_dir):
     limit by specification (one note per highlight, unbounded). A cap added for
     "safety" would silently truncate a user's longest notes."""
     long_note = "x" * 50_000
-    client.post("/api/paper/smith-2023/highlights",
+    _save(client, corpus_dir, "/api/paper/smith-2023/highlights",
                 json={"highlights": [_hl(note=long_note)]})
     got = client.get("/api/paper/smith-2023/highlights").get_json()["highlights"]
     assert len(got[0]["note"]) == 50_000
@@ -115,7 +125,7 @@ def test_highlight_without_rects_is_rejected(client, corpus_dir):
     A highlight with no rectangles cannot be drawn or hit-tested, so
     it would become an invisible, unclickable, undeletable entry that
     still occupies a gutter slot. save_highlights drops these."""
-    r = client.post("/api/paper/smith-2023/highlights",
+    r = _save(client, corpus_dir, "/api/paper/smith-2023/highlights",
                     json={"highlights": [_hl(rects=[]), _hl(id="ok")]})
     assert r.get_json()["count"] == 1
     got = client.get("/api/paper/smith-2023/highlights").get_json()["highlights"]
@@ -125,7 +135,7 @@ def test_highlight_without_rects_is_rejected(client, corpus_dir):
 def test_non_list_highlights_payload_is_a_400(client, corpus_dir):
     """Catches: the isinstance guard being removed, which would turn a
     malformed payload into a 500 from iterating a non-list."""
-    r = client.post("/api/paper/smith-2023/highlights",
+    r = _save(client, corpus_dir, "/api/paper/smith-2023/highlights",
                     json={"highlights": {"not": "a list"}})
     assert r.status_code == 400
 
@@ -137,4 +147,17 @@ def test_missing_highlights_file_returns_empty_not_404(client, corpus_dir):
     paper."""
     r = client.get("/api/paper/never-touched-2020/highlights")
     assert r.status_code == 200
-    assert r.get_json() == {"highlights": []}
+    assert r.get_json() ["highlights"] == []
+
+
+def test_the_last_save_of_a_closing_window_changes_only_what_it_names(client, corpus_dir):
+    """Catches: the small last save replacing the whole list, or adding a
+    second copy of a highlight it only changed."""
+    url = "/api/paper/smith-2023/highlights"
+    a, b, c = ({**_hl(note=n), "id": i} for i, n in (("h_a", "one"), ("h_b", "two"), ("h_c", "three")))
+    _save(client, corpus_dir, url, json={"highlights": [a, b]})
+    r = _save(client, corpus_dir, url, json={"changes": [{**a, "note": "one more"}, c], "removed": ["h_b"]})
+    assert r.get_json()["count"] == 2
+    got = client.get(url).get_json()["highlights"]
+    assert [(h["id"], h["note"]) for h in got] == [("h_a", "one more"), ("h_c", "three")]
+    assert _save(client, corpus_dir, url, json={"changes": "x"}).status_code == 400

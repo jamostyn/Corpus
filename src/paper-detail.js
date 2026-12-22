@@ -6,9 +6,8 @@
 // Depends on globals from provenance.js (loaded before this file):
 // `Provenance.badgeFromField`, `Coverage.inSource`, `Coverage.cell`,
 // `Coverage.renderTable`.
-// Depends on globals from entity-keys.js: `EntityKeys.author`,
-// `EntityKeys.journal` — used to build cross-pane deep-link anchors
-// with the same keys the backend aggregators produce.
+// Every author / institution / journal link uses a key the server sent
+// (`d.link_keys`); a value without a key is plain text, never a guessed link.
 
 // ---------- Paper detail ----------
 
@@ -16,6 +15,8 @@ async function loadPaperDetail(slug) {
   hideEmptyState();
   const pane = $("#paper-detail");
   pane.hidden = false;
+  await SaveGuard.settleIn(pane);      // a highlight or note card made a moment ago
+  if (state.selectedSlug && state.selectedSlug !== slug) return;   // moved on meanwhile
   pane.innerHTML = `<p>Loading…</p>`;
   try {
     state.detail = await api(`/api/paper/${encodeURIComponent(slug)}`);
@@ -29,6 +30,37 @@ function renderDetail() {
   renderPaperInto($("#paper-detail"), state.detail, {
     reload: () => loadPaperDetail(state.detail.slug),
   });
+}
+
+/** The PDF view of the main pane: the viewer, or where the PDF is instead.
+ *  Paper info beside it is the same either way. */
+function _paperPdfPane(d, title, hidden) {
+  if (!isDetachedElsewhere("paper", d.slug)) {
+    return pdfPaneHtml(d.pdf_url, title, { hidden, key: detachKey("paper", d.slug) });
+  }
+  return `<div class="pd-subpane pd-subpane-pdf" ${hidden ? "hidden" : ""}>
+    ${detachedPlaceholderHtml("paper", d.slug)}</div>`;
+}
+
+/** The open paper's PDF went to another window, or came back. Only the PDF
+ *  view is drawn again: Paper info keeps its place and open sections. */
+function refreshPdfPane() {
+  const d = state.detail;
+  const pane = d && document.querySelector("#paper-detail .pd-subpane-pdf");
+  if (!pane || !d.pdf_url) return;
+  const elsewhere = isDetachedElsewhere("paper", d.slug);
+  if (!elsewhere && pane.querySelector("iframe.pdf-viewer")) return;    // already here
+  pane.outerHTML = _paperPdfPane(d, d.slug, pane.hidden);
+  _afterPdfPane(document.querySelector("#paper-detail"), d);
+}
+
+/** After the PDF view was drawn: say what this window has, and offer a window
+ *  of its own only for a PDF that is here. */
+function _afterPdfPane(host, d) {
+  const here = Boolean(host.querySelector("iframe.pdf-viewer"));
+  const popOut = host.querySelector("#btn-pop-out");
+  if (popOut) popOut.hidden = !here;
+  OpenPdfs.claimPane("papers", here ? detachKey("paper", d.slug) : null);
 }
 
 /** The full paper-info view, rendered into `host`.
@@ -81,8 +113,9 @@ function renderPaperInto(host, d, opts = {}) {
     "Kind": "meta.kind",
     "Paper type": "meta.paper_type",
     "Publication types": "meta.publication_types",
+    "Journal": "meta.journal",
+    "Published in": "meta.journal",
     "Publisher": "meta.publisher",
-    "Publisher (org)": "meta.host_organization",
     "Venue type": "meta.venue_type",
     "Venue type (SS)": "meta.ss_venue_type",
     "DOI": "meta.doi",
@@ -139,24 +172,15 @@ function renderPaperInto(host, d, opts = {}) {
   const oaVersions   = parseJsonField(fm.versions);
   const oaCountsByYear = parseJsonField(fm.counts_by_year);
   const contentAssertions = parseJsonField(fm.content_assertions);
-  // Merge SS's per-author profile stats (h-index, papers, citations)
-  // + ORCID into whichever author list we're going to display. Match
-  // by lowercased family name — imperfect but adequate for the small
-  // author lists Corpus deals with.
-  const ssAuthorsByFamily = (() => {
-    const out = {};
-    for (const a of (Array.isArray(fm._ss_authors_raw) ? fm._ss_authors_raw : [])) {
-      const nm = String(a && a.name || "").split(" ").pop().toLowerCase();
-      if (nm) out[nm] = a;
-    }
-    return out;
-  })();
-  const enrichAuthorFromSS = (family) => ssAuthorsByFamily[String(family || "").toLowerCase()] || {};
   // Elsevier's e-journal papers deposit the article number in the `page`
   // field too, so Pages and Article # show the same value. Hide Pages
   // when it's identical.
   const pagesRedundant = fm.article_number && fm.pages &&
     String(fm.pages).trim() === String(fm.article_number).trim();
+  const publisherOrg = fm.publisher_org || fm.host_organization || "";
+  const isBookLike = /book|monograph|reference|edited/i.test(String(fm.kind || ""));
+  const venueLabel = String(fm.kind || "").toLowerCase() === "article"
+      && (fm.issn || /journal/i.test(String(fm.venue_type || ""))) ? "Journal" : "Published in";
   const metaRows = [
     ["Title",      escHtml(fm.title || "(no title)") + provBadge("title")],
     ["Year",       (fm.year || "unknown") + provBadge("year")],
@@ -166,25 +190,22 @@ function renderPaperInto(host, d, opts = {}) {
     ...showIf(Array.isArray(fm.publication_types) && fm.publication_types.length,
        () => ["Publication types",
               escHtml(fm.publication_types.join(", ")) + provBadge("publication_types")]),
-    ["Publisher",  (() => {
-        // Wrap real publisher names in a deep-link to the Journals tab.
-        // "unknown" stays as plain text (no aggregate to jump to).
-        // Key comes from the backend (`d.link_keys.journal`) so it
-        // always matches what `/api/journal/<key>` accepts; EntityKeys
-        // is a fallback for old server versions.
-        const raw = fm.publisher || "unknown";
-        if (raw === "unknown") return raw + provBadge("publisher");
-        const key = (d.link_keys && d.link_keys.journal) || EntityKeys.journal(raw, fm.issn);
-        if (!key) return escHtml(raw) + provBadge("publisher");
-        return `<a href="#" data-open-journal="${escAttr(key)}">${escHtml(raw)}</a>` + provBadge("publisher");
-      })()],
-    ...showIf(fm.host_organization && fm.host_organization !== fm.publisher,
-       () => ["Publisher (org)",
-              escHtml(fm.host_organization)
-              + (Array.isArray(fm.host_organization_lineage) && fm.host_organization_lineage.length
-                  ? ` <span class="muted">— ${fm.host_organization_lineage.map(escHtml).join(" › ")}</span>`
-                  : "")
-              + provBadge("host_organization")]),
+    // Where the work appeared: "Journal" for journal articles, else
+    // "Published in" (books, proceedings, preprint servers). Link key
+    // from the server; none = plain text.
+    ...showIf(fm.publisher && fm.publisher !== "unknown" && !(isBookLike && fm.publisher === publisherOrg), () => [venueLabel, (() => {
+        const key = d.link_keys && d.link_keys.journal;
+        const text = escHtml(fm.publisher);
+        return (key ? `<a href="#" data-open-journal="${escAttr(key)}">${text}</a>` : text) + provBadge("publisher");
+      })()]),
+    // The organisation that publishes it: Crossref's publisher, else
+    // OpenAlex's host organisation (older summaries have only that).
+    ...showIf(publisherOrg, () => ["Publisher",
+        escHtml(publisherOrg)
+        + (!fm.publisher_org && Array.isArray(fm.host_organization_lineage) && fm.host_organization_lineage.length
+            ? ` <span class="muted">— ${fm.host_organization_lineage.map(escHtml).join(" › ")}</span>`
+            : "")
+        + provBadge(fm.publisher_org ? "publisher_org" : "host_organization")]),
     ...showIf(fm.venue_type, () => ["Venue type", escHtml(fm.venue_type) + provBadge("venue_type")]),
     ...showIf(fm.ss_venue_type && fm.ss_venue_type !== fm.venue_type,
        () => ["Venue type (SS)", escHtml(fm.ss_venue_type) + provBadge("ss_venue_type")]),
@@ -236,75 +257,42 @@ function renderPaperInto(host, d, opts = {}) {
     ...showIf(fm.oa_updated_date, () => ["OA record updated", tsSpan(fm.oa_updated_date) + provBadge("oa_updated_date")]),
   ];
 
-  // When OA provided per-author structured data, use it — it has
-  // corresponding-author flags, positions, ROR + country per institution.
-  // Fall back to the Crossref-derived authors_detailed otherwise.
-  const affils = Array.isArray(fm.authors_detailed) ? fm.authors_detailed : [];
-  const useOaAuthors = Array.isArray(oaAuthors) && oaAuthors.length > 0;
-  const affilBlock = (useOaAuthors ? oaAuthors.length : affils.length) ? `
+  // One entry per person, as the server lined up the Crossref, OpenAlex
+  // and Semantic Scholar author lists (by position and name, never by
+  // surname alone), each institution with its own link key.
+  const people = (d.link_keys && Array.isArray(d.link_keys.authors_reconciled))
+    ? d.link_keys.authors_reconciled : [];
+  const affilBlock = people.length ? `
     <div class="pd-affils">
-      <h3 title="${escAttr(tt("section.affiliations"))}">Authors + affiliations${provBadge(useOaAuthors ? "oa_authors" : "authors_detailed")}</h3>
-      ${(useOaAuthors ? oaAuthors : affils).map((a, ai) => {
+      <h3 title="${escAttr(tt("section.affiliations"))}">Authors + affiliations${provBadge(Array.isArray(oaAuthors) && oaAuthors.length ? "oa_authors" : "authors_detailed")}</h3>
+      ${people.map((a) => {
         const nameText = `${escHtml(a.given || "")} ${escHtml(a.family || "")}`.trim() || "(no name)";
-        // Deep-link author name to the Authors tab. Key comes from the
-        // backend (`d.link_keys.oa_authors` or `.authors_detailed`,
-        // parallel to fm.oa_authors / fm.authors_detailed by index)
-        // so it always matches what `/api/author/<key>` accepts.
-        const authorKey = (d.link_keys
-              && d.link_keys[useOaAuthors ? "oa_authors" : "authors_detailed"]
-              && d.link_keys[useOaAuthors ? "oa_authors" : "authors_detailed"][ai])
-          || (a.family ? EntityKeys.author(a.family, a.given || "") : "");
-        const name = authorKey
-          ? `<a href="#" data-open-author="${escAttr(authorKey)}">${nameText}</a>`
+        const name = a.key
+          ? `<a href="#" data-open-author="${escAttr(a.key)}">${nameText}</a>`
           : nameText;
         const insts = Array.isArray(a.institutions) ? a.institutions : [];
         // Per-author markers as plain text with muted separators — no
         // pills. Pills are reserved for the C/SS/OA source badges.
-        // Position + ORCID + corresponding come from whichever source
-        // has them (OA has richest data; Crossref has orcid/position
-        // for some papers where OA didn't; SS supplements h-index).
-        const ssEntry = enrichAuthorFromSS(a.family);
-        const orcid = a.orcid || ssEntry.orcid || "";
-        const position = a.position || "";
-        const isCorr = !!a.is_corresponding;
         const markers = [];
-        if (position)  markers.push(escHtml(position));
-        if (isCorr)    markers.push("corresponding");
-        if (orcid)     markers.push(`<a href="${escAttr(orcid)}" target="_blank">ORCID</a>`);
-        // SS author profile stats (h-index / papers / citations)
-        if (typeof ssEntry.h_index === "number")     markers.push(`h-index ${ssEntry.h_index}`);
-        if (typeof ssEntry.papers_count === "number") markers.push(`${ssEntry.papers_count} papers`);
-        if (typeof ssEntry.citation_count === "number") markers.push(`${ssEntry.citation_count.toLocaleString()} citations`);
+        if (a.position)         markers.push(escHtml(a.position));
+        if (a.is_corresponding) markers.push("corresponding");
+        if (a.orcid)            markers.push(`<a href="https://orcid.org/${escAttr(a.orcid)}" target="_blank">ORCID</a>`);
+        if (typeof a.h_index === "number")           markers.push(`h-index ${a.h_index}`);
+        if (typeof a.papers_count_ss === "number")   markers.push(`${a.papers_count_ss} papers`);
+        if (typeof a.citation_count_ss === "number") markers.push(`${a.citation_count_ss.toLocaleString()} citations`);
         const markerLine = markers.length
           ? ` <span class="muted" style="font-size:12px">· ${markers.join(" · ")}</span>`
           : "";
-        // Deep-link institution name to the Institutions tab. Key
-        // comes from the backend's per-author institution key list
-        // (parallel to the author's `institutions` array by index);
-        // EntityKeys.institution is a fallback. External ROR link
-        // stays external.
-        const instKeysForThisAuthor = (d.link_keys
-              && d.link_keys[useOaAuthors ? "oa_authors_insts" : "authors_detailed_insts"]
-              && d.link_keys[useOaAuthors ? "oa_authors_insts" : "authors_detailed_insts"][ai])
-          || [];
-        const instAnchor = (name, ror, ij) => {
-          if (!name) return "";
-          const key = instKeysForThisAuthor[ij] || EntityKeys.institution(name, ror || "");
-          if (!key) return escHtml(name);
-          return `<a href="#" data-open-institution="${escAttr(key)}">${escHtml(name)}</a>`;
-        };
-        const affLines = useOaAuthors
-          ? insts.map((inst, ij) => {
-              // OA institution: {name, ror, country_code, type, lineage}
-              const bits = [instAnchor(inst.name || "", inst.ror || "", ij)];
-              const meta = [];
-              if (inst.country_code) meta.push(escHtml(Countries.name(inst.country_code)));
-              if (inst.type)         meta.push(escHtml(inst.type));
-              if (inst.ror) meta.push(`<a href="${escAttr(inst.ror)}" target="_blank">ROR</a>`);
-              if (meta.length) bits.push(`<span class="muted">${meta.join(" · ")}</span>`);
-              return `<li>${bits.join(" ")}</li>`;
-            })
-          : insts.map((s, ij) => `<li>${instAnchor(s, "", ij)}</li>`);
+        const affLines = insts.map((inst) => {
+          const label = inst.key
+            ? `<a href="#" data-open-institution="${escAttr(inst.key)}">${escHtml(inst.name || "")}</a>`
+            : escHtml(inst.name || "");
+          const meta = [];
+          if (inst.country_code) meta.push(escHtml(Countries.name(inst.country_code)));
+          if (inst.type)         meta.push(escHtml(inst.type));
+          if (inst.ror) meta.push(`<a href="https://ror.org/${escAttr(inst.ror)}" target="_blank">ROR</a>`);
+          return `<li>${label}${meta.length ? ` <span class="muted">${meta.join(" · ")}</span>` : ""}</li>`;
+        });
         return `<div class="author-block">
           <div class="author-name">${name}${markerLine}</div>
           ${insts.length
@@ -444,7 +432,7 @@ function renderPaperInto(host, d, opts = {}) {
   `;
 
   const pdfLink = d.pdf_url
-    ? `<a href="${escAttr(d.pdf_url)}" target="_blank" class="btn ghost" title="${escAttr(tt("btn.open_pdf"))}">Open PDF ↗</a>`
+    ? `<a href="${escAttr(d.pdf_url)}" target="_blank" class="btn ghost" title="${escAttr(tt("btn.open_pdf"))}">Open PDF outside Corpus ↗</a>`
     : "";
   const oaLink = fm.open_access_pdf_url
     ? `<a href="${escAttr(fm.open_access_pdf_url)}" target="_blank" class="btn" title="${escAttr(tt("btn.open_free_pdf"))}">Open free PDF ↗${fm.open_access_pdf_status ? ` <span class="muted">(${escHtml(fm.open_access_pdf_status)})</span>` : ""}</a>`
@@ -690,8 +678,8 @@ function renderPaperInto(host, d, opts = {}) {
     // -------- Core bibliographic ------------------------------------
     ["Title",                        "title",            "title",              "title",              "coverage.row.title"],
     ["Year",                         "year",             "year",               "year",               "coverage.row.year"],
-    ["Publisher / venue",            "publisher",        "publisher",          "publisher",          "coverage.row.publisher"],
-    ["Publisher organization",       null,               null,                 "host_organization",  "coverage.row.host_organization"],
+    ["Journal / published in",       "publisher",        "publisher",          "publisher",          "coverage.row.publisher"],
+    ["Publisher",                    "publisher_org",    null,                 "host_organization",  "coverage.row.host_organization"],
     ["Venue type",                   null,               "ss_venue_type",      "venue_type",         "coverage.row.venue_type"],
     ["Venue alternate names",        null,               "ss_venue_alternate_names", null,           "coverage.row.venue_alt"],
     ["Venue URL",                    null,               "ss_venue_url",       null,                 "coverage.row.venue_url"],
@@ -816,7 +804,7 @@ function renderPaperInto(host, d, opts = {}) {
   // Source-file line — always visible under the title so it's obvious
   // which PDF this record points at, especially when extraction failed
   // and the header shows just the slug. pdf_link comes straight from
-  // the frontmatter (e.g., "papers/stachenfeld-2017.pdf"). Both links
+  // the frontmatter (e.g., "papers/smith-2017.pdf"). Both links
   // reveal-in-Finder via the same handler; `data-reveal-kind` routes
   // to the right target (default pdf, or the summary MD).
   const pdfPathLine = fm.pdf_link
@@ -837,6 +825,8 @@ function renderPaperInto(host, d, opts = {}) {
   // is on disk — pdf_url is set in /api/paper/<slug> only if
   // papers/<slug>.pdf exists.
   const hasPdf = Boolean(d.pdf_url) && !panel;
+  // Export PDF / Export to… show wherever the PDF exists, in the note panel too.
+  const canExport = Boolean(d.pdf_url);
   const activeInfo = (state.paperSubtab === "pdf" && hasPdf) ? "" : "active";
   const activePdf  = (state.paperSubtab === "pdf" && hasPdf) ? "active" : "";
 
@@ -868,7 +858,7 @@ function renderPaperInto(host, d, opts = {}) {
   host.innerHTML = `
     ${retractionBanner}
     ${extractionFailedBanner}
-    <div class="pd-head">
+    <div class="pd-head${panel ? " pd-head-panel" : ""}">
       <div class="pd-head-titles">
         <h1>${escHtml(displayTitle)}</h1>
         <div class="pd-authors">${escHtml(authorLine)}</div>
@@ -879,7 +869,7 @@ function renderPaperInto(host, d, opts = {}) {
       <div class="pd-head-actions">
         ${panel ? "" : pdfLink}
         ${hasPdf ? `<button class="btn" id="btn-pop-out" data-slug="${escAttr(d.slug)}">${NEW_WINDOW_LABEL} ⧉</button>` : ""}
-        ${hasPdf ? ExportPdf.buttonsHtml(d.slug) : ""}
+        ${canExport ? ExportPdf.buttonsHtml(d.slug) : ""}
         ${oaLink}
         ${bibtexBtn}
         ${panel ? "" : `<button class="btn" id="btn-add-to-project" data-slug="${escAttr(d.slug)}">Add to project</button>
@@ -892,18 +882,13 @@ function renderPaperInto(host, d, opts = {}) {
     ${(() => {
       // In a panel the host view owns tabs and PDF — info only.
       if (panel) return infoPaneHtml;
-      // Is THIS window's copy of this paper currently popped out to a
-      // separate window? If so, replace the whole subtabs+subpanes area
-      // with one unified placeholder: subtabs disabled, both info and
-      // PDF locked behind the same "open elsewhere" panel.
-      if (isDetachedElsewhere("paper", d.slug)) return detachedPlaceholderHtml("paper", d.slug);
       return `
     <nav class="pd-subtabs">
       <button class="pd-subtab ${activeInfo}" data-subtab="info">Paper info</button>
       ${hasPdf ? `<button class="pd-subtab ${activePdf}" data-subtab="pdf">PDF</button>` : ""}
     </nav>
     ${infoPaneHtml}
-    ${hasPdf ? pdfPaneHtml(d.pdf_url, displayTitle, { hidden: Boolean(activeInfo) }) : ""}`;
+    ${hasPdf ? _paperPdfPane(d, displayTitle, Boolean(activeInfo)) : ""}`;
     })()}
   `;
 
@@ -911,14 +896,14 @@ function renderPaperInto(host, d, opts = {}) {
   // two hosts on one page cannot grab each other's buttons.
   const q = (sel) => host.querySelector(sel);
   const btn = q("#btn-reextract");
-  if (btn) btn.addEventListener("click", () => reExtract(btn.dataset.slug));
+  if (btn) btn.addEventListener("click", () => reExtract(btn.dataset.slug, d.paper_id));
   // Edit details / Delete live in paper-edit.js; resolved off `window`
   // at click time so script load order cannot break them.
   const editBtn = q("#btn-edit-details");
   if (editBtn) editBtn.addEventListener("click", () => window.PaperEdit.openEdit(editBtn.dataset.slug));
   const delBtn = q("#btn-delete-paper");
   if (delBtn) delBtn.addEventListener("click", () =>
-    window.PaperEdit.deletePaper(delBtn.dataset.slug, displayTitle));
+    window.PaperEdit.deletePaper(delBtn.dataset.slug, displayTitle, d.paper_id));
   const bridgeBtn = q(".pd-bridge-btn");
   if (bridgeBtn) bridgeBtn.addEventListener("click", () => findBridges(bridgeBtn, d.slug, opts.reload));
   const bib = q("#btn-copy-bibtex");
@@ -937,13 +922,14 @@ function renderPaperInto(host, d, opts = {}) {
   // so script load order cannot break it.
   const addProj = q("#btn-add-to-project");
   if (addProj) addProj.addEventListener("click", () =>
-    window.ProjectMembership.openFor("paper", addProj.dataset.slug));
-  // "Bring to front" / "Close that window" are wired once, in app.js, for
-  // papers and notes alike (see detachedPlaceholderHtml).
+    window.ProjectMembership.openFor("paper", addProj.dataset.slug, d.paper_id));
+  // The buttons shown where a PDF is open elsewhere are wired once, in open-pdfs.js.
+  if (!panel) _afterPdfPane(host, d);
   // Subtab toggle — swap visibility of the two panes without reloading.
   host.querySelectorAll(".pd-subtab").forEach(t => {
     t.addEventListener("click", () => {
       const target = t.dataset.subtab;
+      if (target === "pdf" && isDetachedElsewhere("paper", d.slug)) OpenPdfs.raise(detachKey("paper", d.slug));
       if (target === state.paperSubtab) return;
       state.paperSubtab = target;
       _recordPlace();   // Paper info / PDF is part of the place Back returns to
@@ -1012,18 +998,21 @@ async function findBridges(btn, slug, reload) {
   }
 }
 
-async function reExtract(slug) {
+async function reExtract(slug, paperId) {
   toast("re-extracting…");
   try {
-    const res = await api(`/api/paper/${encodeURIComponent(slug)}/re-extract`, { method: "POST" });
+    const res = await api(`/api/paper/${encodeURIComponent(slug)}/re-extract`,
+                          { method: "POST", headers: SaveGuard.headers(paperId) });
     // Server renames PDF + summary to the canonical slug when the newly-
     // resolved metadata differs from the current slug. Update selection
     // to the new slug so the detail pane doesn't 404.
     const nextSlug = (res && res.slug) || slug;
     state.selectedSlug = nextSlug;
     toast(res && res.renamed ? `renamed → ${nextSlug}` : "re-extracted", "ok");
+    PaperEdit.sayKeptCopy(res);
     await loadPapers();
     await loadPaperDetail(nextSlug);
+    await refreshOpenNote();
   } catch (e) {
     toast("re-extract failed: " + e.message, "err");
   }

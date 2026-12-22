@@ -6,20 +6,17 @@ answer is release_update.py's business.
 """
 from __future__ import annotations
 
-import ssl
 import urllib.request
-from pathlib import Path
 from urllib.parse import urlsplit
 
 from _version import __version__
-from app_platform import IS_MAC
+from certificates import verified_context
 
 HOSTS = frozenset({"github.com", "api.github.com"})   # exact names, nothing that only ends alike
 # GitHub answers a download with a redirect to a file server of its own. Their names change
 # (objects., release-assets.), so any name UNDER this domain, which only GitHub can make, is fine there.
 DOWNLOAD_DOMAIN = ".githubusercontent.com"
 HTTPS_PORT = 443
-MAC_CA_FILE = "/etc/ssl/cert.pem"  # a packaged Python has no certificates of its own; the Mac has
 
 
 class UnsafeAddress(Exception):
@@ -49,9 +46,7 @@ def open_url(url: str, timeout: float):
     """The open reply. UnsafeAddress before anything is sent to a wrong place; network errors as
     urllib raises them. The request says nothing about the person: program name and version only."""
     check_address(url)
-    context = ssl.create_default_context(
-        cafile=MAC_CA_FILE if IS_MAC and Path(MAC_CA_FILE).is_file() else None)
-    opener = urllib.request.build_opener(urllib.request.HTTPSHandler(context=context), CheckedRedirects)
+    opener = urllib.request.build_opener(urllib.request.HTTPSHandler(context=verified_context()), CheckedRedirects)
     request = urllib.request.Request(url, headers={"User-Agent": f"Corpus/{__version__}",
                                                    "Accept": "application/vnd.github+json"})
     return opener.open(request, timeout=timeout)

@@ -113,7 +113,7 @@ console.log(JSON.stringify(modeRowMatches(mode, {json.dumps(row)}, {json.dumps(q
     return json.loads(out.stdout)
 
 
-_PAPER = {"slug": "schunn-2001", "author": "Schunn, C.", "year": 2001,
+_PAPER = {"slug": "hart-2001", "author": "Hart, C.", "year": 2001,
           "title": "Another source of individual differences"}
 
 
@@ -125,7 +125,7 @@ def test_a_paper_is_findable_by_its_author():
     This was the reported bug. The author is not in the rendered label, so
     any filter that reads the label alone fails here while every
     title-based test still passes."""
-    assert _match("papers", _PAPER, "schunn") is True
+    assert _match("papers", _PAPER, "hart") is True
 
 
 def test_a_paper_is_still_findable_by_title_and_year():
@@ -184,7 +184,7 @@ def test_search_is_case_insensitive():
 
     Titles are title-cased and authors are capitalised, so a
     case-sensitive filter matches almost nothing the user types."""
-    assert _match("papers", _PAPER, "SCHUNN") is True
+    assert _match("papers", _PAPER, "HART") is True
 
 
 # ---------- the other modes -------------------------------------------
@@ -333,3 +333,13 @@ def test_every_filter_box_shares_one_style_rule():
     selector = m.group(1)
     for cls in (".sidebar-header input", ".pj-picker-filter", ".note-link-filter"):
         assert cls in selector, f"{cls} no longer shares the filter-input styling"
+
+
+def test_entities_are_findable_by_another_spelling():
+    """Catches: an author, institution or journal that was joined from
+    several spellings no longer findable by the spellings not shown."""
+    assert _match("authors", {"family": "Smith", "given": "John A.",
+                              "other_names": ["Smith, J. A.", "Smith, J.A."]}, "j.a.") is True
+    assert _match("institutions", {"name": "University of X", "other_names": ["Univ. of X"]}, "univ.") is True
+    assert _match("journals", {"name": "Journal of Experimental Psychology: General",
+                               "other_names": ["J Exp Psychol Gen"]}, "exp psychol") is True

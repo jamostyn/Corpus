@@ -57,23 +57,30 @@ function selectDocument(id) {
   renderDocumentDetail();
 }
 
-function renderDocumentDetail(opts) {
+async function renderDocumentDetail(opts) {
   const force = Boolean(opts && opts.force);
   const pane = $("#document-detail");
   const doc = (state.documents || []).find(d => d.id === state.selectedDocId);
   if (!doc) {
+    await SaveGuard.settleIn(pane);
     pane.dataset.docId = "";
     pane.innerHTML = _documentEmptyStateHtml();
+    OpenPdfs.claimPane("documents", null);
     return;
   }
   // Re-rendering replaces the iframe and throws away the reading
   // position; a tab switch or list reload must not do that to the
   // document already open. `force` is for a real change of what the
   // pane must show: popped out elsewhere, or back.
-  if (!force && pane.dataset.docId === doc.id && pane.querySelector(".pdf-viewer")) return;
-  pane.dataset.docId = doc.id;
   const inOwnWindow = Boolean(state.detached && state.detached.kind === "document");
   const elsewhere = !inOwnWindow && isDetachedElsewhere("document", doc.id);
+  if (!(force && elsewhere) && pane.dataset.docId === doc.id && pane.querySelector(".pdf-viewer")) return;
+  await SaveGuard.settleIn(pane);      // a highlight or note card made a moment ago
+  if (state.selectedDocId !== doc.id) {        // went on, or back to the one still here
+    pane.querySelectorAll(".pdf-viewer").forEach(SaveGuard.reopen);
+    return;
+  }
+  pane.dataset.docId = doc.id;
   pane.innerHTML = `
     <div class="pd-head">
       <div class="pd-head-titles">
@@ -82,12 +89,14 @@ function renderDocumentDetail(opts) {
       </div>
       <div class="pd-head-actions">
         <button class="btn" data-doc-rename>Rename</button>
-        ${inOwnWindow ? "" : `<button class="btn" data-doc-popout>${NEW_WINDOW_LABEL} ⧉</button>`}
+        ${inOwnWindow || elsewhere ? "" : `<button class="btn" data-doc-popout>${NEW_WINDOW_LABEL} ⧉</button>`}
         ${inOwnWindow ? "" : `<button class="btn" data-doc-project>Add to project</button>`}
       </div>
     </div>
     ${elsewhere ? detachedPlaceholderHtml("document", doc.id)
-                : pdfPaneHtml(`/document/${encodeURIComponent(doc.id)}/pdf`, doc.title)}`;
+                : pdfPaneHtml(`/document/${encodeURIComponent(doc.id)}/pdf`, doc.title,
+                              { key: detachKey("document", doc.id) })}`;
+  OpenPdfs.claimPane("documents", elsewhere ? null : detachKey("document", doc.id));
 
   pane.querySelector("[data-doc-rename]").addEventListener("click", () => _startRename(pane, doc));
   const pop = pane.querySelector("[data-doc-popout]");

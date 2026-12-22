@@ -70,8 +70,8 @@ def test_documents_and_papers_share_one_highlight_cleaner(client, corpus_dir):
     import highlights_store
     import papers_api
     import documents_api
-    assert papers_api.clean_highlights is highlights_store.clean_highlights
-    assert documents_api.clean_highlights is highlights_store.clean_highlights
+    assert papers_api.save_posted is highlights_store.save_posted
+    assert documents_api.save_posted is highlights_store.save_posted
     doc_id = _upload(client).get_json()["id"]
     r = client.post(f"/api/document/{doc_id}/highlights",
                     json={"highlights": [{"id": "x", "rects": []}]})
@@ -127,12 +127,12 @@ def test_a_document_can_join_a_project(client, corpus_dir):
     endpoint must accept a document AND resolve it to a title, or the
     project shows a count with nothing listed."""
     doc_id = _upload(client).get_json()["id"]
-    pid = client.post("/api/projects", json={"title": "Prelims"}).get_json()["id"]
+    pid = client.post("/api/projects", json={"title": "Reading List"}).get_json()["id"]
     r = client.post(f"/api/project/{pid}/members", json={"kind": "document", "id": doc_id, "op": "add"})
     assert r.status_code == 200
     got = client.get(f"/api/project/{pid}").get_json()
     assert [(m["id"], m["title"]) for m in got["resolved"]["document"]] == [(doc_id, "Chapter 3 - Memory")]
-    assert [p["title"] for p in client.get(f"/api/member-projects/document/{doc_id}").get_json()] == ["Prelims"]
+    assert [p["title"] for p in client.get(f"/api/member-projects/document/{doc_id}").get_json()] == ["Reading List"]
 
 
 def test_a_note_keeps_a_document_link_when_saved(client, corpus_dir):

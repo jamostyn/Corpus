@@ -110,3 +110,44 @@ test("coverage — always renders a Coverage.renderTable call, empty array ok", 
   assert.match(html, /cov-table/);       // Coverage.renderTable output present
   assert.match(html, /Crossref/);        // column header rendered
 });
+
+// ---------- possibly the same ----------
+
+test("sameness — each suggestion gets Same / Different buttons for both keys", () => {
+  // Catches: a suggestion shown with no way to answer it, or buttons
+  // that send the wrong pair of keys.
+  const html = ED.render({ h1: "X", metaRows: [], coverage: [],
+    sameness: { kind: "author", rec: { key: "smith-j", answers_state: "ok",
+      possibly_same: [{ key: "smith-john", name: "Smith, John", num_papers: 2, why: "same surname" }] } } });
+  assert.match(html, /Possibly the same as <a href="#" data-open-author="smith-john">Smith, John<\/a>/);
+  assert.match(html, /data-entity-choice="same"[^>]*data-key="smith-j" data-other="smith-john"[^>]*>Same author</);
+  assert.match(html, /data-entity-choice="different"[^>]*>Different authors</);
+});
+
+test("sameness — earlier answers can be undone; an unreadable answers file is said", () => {
+  // Catches: a join the person made that can't be separated again, and
+  // answers silently not applied when their file is damaged.
+  const html = ED.render({ h1: "X", metaRows: [], coverage: [],
+    sameness: { kind: "journal", rec: { key: "issn-0010-0277", answers_state: "damaged", possibly_same: [],
+      joined_by_you: [{ id: "a1", key: "cognition", name: "Cognition" }],
+      kept_apart: [{ id: "a2", key: "cog", name: "Cog" }] } } });
+  assert.match(html, /You joined Cognition into this entry\.[\s\S]*data-entity-undo="a1"[^>]*>Separate</);
+  assert.match(html, /data-entity-undo="a2"[^>]*>Undo</);
+  assert.match(html, /can't be read/);
+});
+
+test("sameness — no block when there is nothing to ask or undo", () => {
+  const html = ED.render({ h1: "X", metaRows: [], coverage: [],
+    sameness: { kind: "institution", rec: { key: "k", answers_state: "ok", possibly_same: [] } } });
+  assert.doesNotMatch(html, /pd-same/);
+});
+
+test("showChoice — an old link naming several entries becomes a pick list", () => {
+  // Catches: a note link from an earlier version opening nothing.
+  const pane = { innerHTML: "" };
+  assert.equal(ED.showChoice(pane, "author", { key: "x" }), false);
+  assert.equal(ED.showChoice(pane, "author", { choose: [{ key: "smith-john-a", name: "Smith, John A." },
+                                                        { key: "smith-john-0001", name: "Smith, John" }] }), true);
+  assert.match(pane.innerHTML, /data-open-author="smith-john-a"/);
+  assert.match(pane.innerHTML, /data-open-author="smith-john-0001"/);
+});

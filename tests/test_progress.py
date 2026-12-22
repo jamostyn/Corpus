@@ -172,7 +172,7 @@ def test_the_scan_response_says_how_many_landed(client, corpus_dir, monkeypatch)
     bridge search runs."""
     body = client.post("/api/scan").get_json()
     assert body["added"] == 0
-    assert set(body) == {"inbox_processed", "extracted", "skipped", "added"}
+    assert set(body) == {"inbox_processed", "extracted", "skipped", "added", "busy"}
 
     # A zero corpus makes 0 correct even for a hard-coded field, which
     # let a "always report 0" mutation survive. Force a non-zero case

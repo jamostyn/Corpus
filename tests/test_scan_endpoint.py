@@ -28,6 +28,7 @@ def test_scan_empty_returns_expected_shape(client, corpus_dir):
         "extracted":       [],
         "skipped":         0,
         "added":           0,
+        "busy":            0,
     }
 
 

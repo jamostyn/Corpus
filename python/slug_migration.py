@@ -2,10 +2,9 @@
 
 WHY THIS EXISTS
 ---------------
-2026-09-21, 16:18:46: Re-extract on `pan-2025-1` (a user's main
-working paper). The resolved metadata said its canonical slug was
-`pan-2025`, so `re_extract` moved the PDF and the summary — and nothing
-else. Five other stores key a paper by its slug, and all of them were
+2026-09-21, 16:18:46: Re-extract on `doe-2025-1`. The resolved
+metadata said its canonical slug was `doe-2025`, so `re_extract` moved the
+PDF and the summary — and nothing else. Five other stores key a paper by its slug, and all of them were
 left pointing at a name that no longer existed:
 
     highlights/<slug>.json      177 highlights, invisible
@@ -23,25 +22,28 @@ module is the ONE list of what a slug owns, so the next store added gets
 added here rather than rediscovered through another lost afternoon.
 
 Nothing here raises on a missing store: a paper with no highlights and
-no projects is the common case, and a half-finished migration is worse
-than a slow one. Every step logs what it moved.
+no projects is the common case. A half-finished migration mixes two
+papers up, so all of an action's moves are one `PaperMoves`: read and
+worked out first, then made together or not at all.
 """
 from __future__ import annotations
 
 import json
 import logging
 import re
-import shutil
 from pathlib import Path
 
 from _paths import (citers_dir, highlights_dir, notes_dir, papers_dir, pdf_refs_dir,
                     projects_dir, summaries_dir)
+from highlights_store import parse_highlights
+from library_lock import SaveRefused
+from safe_write import Changes, json_bytes
 
 logger = logging.getLogger("corpus.slug_migration")
 
 # What a paper owns besides its PDF and summary, as `<dir>/<slug>.json`.
-# KEPT stores are the user's work or expensive to rebuild (PRISMA's
-# citers alone are ~530 OpenAlex requests): a rename moves them, a
+# KEPT stores are the user's work or expensive to rebuild (one much-cited
+# paper's citers alone are ~530 OpenAlex requests): a rename moves them, a
 # delete moves them to the trash with the paper. DERIVED stores are
 # caches regenerated on next open, so both just drop them — moving one
 # risks keeping a stale extraction.
@@ -70,7 +72,7 @@ def _run_hooks(hooks: list, *args) -> None:
 
 def rename_slug_values(obj, old: str, new: str):
     """`obj` with every dict key and string value equal to `old` replaced
-    by `new`. Exact matches only, so `pan-2025` never touches `pan-2025-1`.
+    by `new`. Exact matches only, so `doe-2025` never touches `doe-2025-1`.
     For hooks whose stores are plain JSON keyed or filled by slug."""
     if isinstance(obj, dict):
         return {(new if k == old else k): rename_slug_values(v, old, new) for k, v in obj.items()}
@@ -82,8 +84,8 @@ def rename_slug_values(obj, old: str, new: str):
 def _note_link_re(slug: str) -> re.Pattern:
     """`data-open-paper` pointing at exactly this slug.
 
-    Anchored on the closing quote so renaming `pan-2025` never touches a
-    link to `pan-2025-1` — the exact pair that prompted this module.
+    Anchored on the closing quote so renaming `doe-2025` never touches a
+    link to `doe-2025-1` — the exact pair that prompted this module.
     """
     return re.compile(r'(data-open-paper=)(["\'])' + re.escape(slug) + r"\2")
 
@@ -109,161 +111,273 @@ def _relabel_links(body: str, old: str, new: str) -> str:
     return anchor.sub(fix, body)
 
 
-def _rewrite_project_members(old: str, new: str | None) -> int:
-    """Replace `old` with `new` in every project's paper list, or drop it
-    when `new` is None. Membership lives on the project, so every
-    project is read. Returns how many projects changed."""
-    changed = 0
-    for p in projects_dir().glob("*.json"):
-        try:
-            data = json.loads(p.read_text(encoding="utf-8"))
-        except Exception:
-            continue
-        papers = (data.get("members") or {}).get("paper")
-        if not papers or old not in papers:
-            continue
-        if new is None:
-            data["members"]["paper"] = [x for x in papers if x != old]
-        else:
-            data["members"]["paper"] = [new if x == old else x for x in papers
-                                        if not (x == new and old in papers)]
-        p.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
-        changed += 1
-    return changed
-
-
-def migrate_paper_slug(old: str, new: str) -> dict:
-    """Re-key every slug-owned store from `old` to `new`.
-
-    The PDF and summary are the CALLER's job — they are renamed as part
-    of extraction. This handles everything else. Returns counts, for the
-    log and for tests.
-    """
-    counts = {"highlights": 0, "citers": 0, "pdf_refs": 0, "projects": 0, "notes": 0}
-    if not old or not new or old == new:
-        return counts
-
-    # Move, never overwrite: if `new` already has a store, two papers'
-    # annotations would be merged or one lost.
-    for name, dir_fn in KEPT_STORES:
-        src = dir_fn() / f"{old}.json"
-        dst = dir_fn() / f"{new}.json"
-        if src.exists():
-            if dst.exists():
-                logger.warning("slug_migrate_%s_conflict old=%s new=%s", name, old, new)
-            else:
-                src.rename(dst)
-                counts[name] = 1
-
-    for name, dir_fn in DERIVED_STORES:
-        ref = dir_fn() / f"{old}.json"
-        if ref.exists():
-            ref.unlink()
-            counts[name] = 1
-
-    counts["projects"] = _rewrite_project_members(old, new)
-
-    counts["notes"] = _rewrite_note_links(old, new)
-    _run_hooks(RENAME_HOOKS, old, new)
-
-    logger.info("paper_slug_migrated old=%s new=%s highlights=%d pdf_refs=%d projects=%d notes=%d",
-                old, new, counts["highlights"], counts["pdf_refs"],
-                counts["projects"], counts["notes"])
-    return counts
-
-
-def _edit_notes(edit) -> int:
-    """Apply `edit(body_html) -> body_html` to every note; save the ones
-    it changed. Returns how many changed."""
-    changed = 0
-    for p in notes_dir().glob("*.json"):
-        try:
-            data = json.loads(p.read_text(encoding="utf-8"))
-        except Exception:
-            continue
-        body = data.get("body_html") or ""
-        new_body = edit(body)
-        if new_body != body:
-            data["body_html"] = new_body
-            p.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
-            changed += 1
-    return changed
-
-
-def _rewrite_note_links(old: str, new: str) -> int:
-    """Point every note link at `old` to `new`, relabelling the ones that
-    still show the old slug. Returns how many notes changed."""
+def note_link_renamer(old: str, new: str):
+    """`edit(body_html) -> body_html` pointing every link at `old` to `new`,
+    relabelling the ones that still show the old slug. Also used for any
+    other stored copy of a note body (hooks), so all copies change alike."""
     pat = _note_link_re(old)
 
     def edit(body):
         out, n = pat.subn(lambda m: f"{m.group(1)}{m.group(2)}{new}{m.group(2)}", body)
         return _relabel_links(out, old, new) if n else body
-    return _edit_notes(edit)
+    return edit
 
 
-def _unlink_note_links(slug: str) -> int:
-    """Turn every note link to `slug` into its plain text, so a deleted
-    paper leaves no link that opens nothing. The wording stays."""
+def note_link_unlinker(slug: str):
+    """`edit(body_html) -> body_html` turning every link to `slug` into its
+    plain text, so a deleted paper leaves no link that opens nothing."""
     anchor = re.compile(r'<a\b[^>]*\bdata-open-paper=(["\'])' + re.escape(slug)
                         + r'\1[^>]*>(.*?)</a>', re.S)
-    return _edit_notes(lambda body: anchor.sub(lambda m: m.group(2), body))
+    return lambda body: anchor.sub(lambda m: m.group(2), body)
 
 
-def _merge_highlights(src: Path, dst: Path) -> None:
-    """Add `src`'s highlights to `dst`, skipping ids `dst` already has.
-    Highlight links in notes name a highlight by id, so the ids are kept."""
-    from highlights_store import load_highlights
-    have = load_highlights(dst)
-    rows = have.get("highlights") or []
-    ids = {h.get("id") for h in rows if isinstance(h, dict)}
-    for h in load_highlights(src).get("highlights") or []:
-        if isinstance(h, dict) and h.get("id") not in ids:
-            rows.append(h)
-    have["highlights"] = rows
-    dst.write_text(json.dumps(have, indent=2, ensure_ascii=False), encoding="utf-8")
+# Link changes made to each note, as {file: [(revision they gave it, edit)]}.
+# A window that still shows an older revision may insist on its own text
+# (notes_api, "Keep mine"); the links in that text then get the same changes.
+_link_edits: dict[Path, list[tuple]] = {}
 
 
-def remove_paper_stores(slug: str, trash: Path, keeper: str | None = None) -> dict:
-    """Take a deleted paper's stores out of the library.
+def relink(note: Path, body: str, since: int) -> str:
+    """`body`, written from revision `since`, with later link changes made."""
+    for revision, edit in _link_edits.get(note, ()):
+        if revision > since:
+            body = edit(body)
+    return body
 
-    KEPT stores move into `trash` (as `<store>.json`), so a delete can be
-    undone by hand; DERIVED stores are dropped. The PDF and summary are
-    the caller's job.
 
-    `keeper` is another copy of the same paper that stays. Its notes'
-    links, projects and highlights are re-pointed to it (highlights are
-    merged, and the deleted copy's file still goes to the trash). With no
-    keeper, the paper leaves every project and note links to it become
-    plain text. Returns counts."""
-    counts = {"highlights": 0, "citers": 0, "pdf_refs": 0, "projects": 0, "notes": 0}
-    for name, dir_fn in KEPT_STORES:
-        src = dir_fn() / f"{slug}.json"
-        if src.exists():
-            if keeper and name == "highlights":
-                _merge_highlights(src, dir_fn() / f"{keeper}.json")
-            trash.mkdir(parents=True, exist_ok=True)
-            shutil.move(str(src), str(trash / f"{name}.json"))
+class PaperMoves:
+    """Renames and removals of papers, made together or not at all.
+
+    Each method changes everything a slug owns; nothing on disk changes
+    until `commit()`, which raises `library_lock.SaveRefused` with the
+    library as it was when a file can't be changed. The caller holds
+    `library_lock.writing()` from choosing the names to the commit.
+
+    A note or project file that is not valid JSON is left alone."""
+
+    def __init__(self) -> None:
+        self.files = Changes()
+        self._note_edits: dict[Path, list] = {}
+        self._after: list[tuple] = []
+
+    # ---- What notes and projects say ----
+
+    def _json_files(self, folder: Path):
+        for p in self.files.glob(folder, "*.json"):
+            try:
+                data = json.loads(self.files.read(p).decode("utf-8"))
+            except ValueError:
+                logger.warning("slug_rewrite_skipped_damaged file=%s", p.name)
+                continue
+            if isinstance(data, dict):
+                yield p, data
+
+    def _rewrite_project_members(self, old: str, new: str | None) -> int:
+        """Replace `old` with `new` in every project's paper list, or drop it
+        when `new` is None. Returns how many projects changed."""
+        changed = 0
+        for p, data in self._json_files(projects_dir()):
+            members = data.get("members")
+            papers = members.get("paper") if isinstance(members, dict) else None
+            if not isinstance(papers, list) or old not in papers:
+                continue
+            if new is None:
+                members["paper"] = [x for x in papers if x != old]
+            else:
+                members["paper"] = [new if x == old else x for x in papers if x != new]
+            self.files.write(p, json_bytes(data))
+            changed += 1
+        return changed
+
+    def _edit_notes(self, edit) -> int:
+        """Apply `edit(body_html) -> body_html` to every note. A changed note
+        gets a new revision, so a window still showing the old links can't
+        save them back unnoticed. Returns how many changed."""
+        changed = 0
+        for p, data in self._json_files(notes_dir()):
+            body = data.get("body_html")
+            if not isinstance(body, str) or (new_body := edit(body)) == body:
+                continue
+            data["body_html"] = new_body
+            if p not in self._note_edits:           # one new revision per commit
+                data["revision"] = int(data.get("revision") or 0) + 1
+                self._note_edits[p] = [data["revision"]]
+            self._note_edits[p].append(edit)
+            self.files.write(p, json_bytes(data))
+            changed += 1
+        return changed
+
+    # ---- One paper's stores ----
+
+    def _drop_derived(self, slug: str, counts: dict) -> None:
+        for name, dir_fn in DERIVED_STORES:
+            ref = dir_fn() / f"{slug}.json"
+            if self.files.exists(ref):
+                self.files.remove(ref)
+                counts[name] = 1
+
+    def rename_stores(self, old: str, new: str) -> dict:
+        """Re-key every slug-owned store from `old` to `new`; the PDF and
+        summary are the caller's. Returns counts, for the log and tests."""
+        counts = _no_counts()
+        if not old or not new or old == new:
+            return counts
+        # Move, never overwrite: if `new` already has a store, two papers'
+        # annotations would be merged or one lost.
+        for name, dir_fn in KEPT_STORES:
+            src, dst = dir_fn() / f"{old}.json", dir_fn() / f"{new}.json"
+            if not self.files.exists(src):
+                continue
+            if self.files.exists(dst):
+                logger.warning("slug_migrate_%s_conflict old=%s new=%s", name, old, new)
+                continue
+            self.files.move(src, dst)
             counts[name] = 1
-    for name, dir_fn in DERIVED_STORES:
-        ref = dir_fn() / f"{slug}.json"
-        if ref.exists():
-            ref.unlink()
-            counts[name] = 1
-    counts["projects"] = _rewrite_project_members(slug, keeper)
-    counts["notes"] = _rewrite_note_links(slug, keeper) if keeper else _unlink_note_links(slug)
-    _run_hooks(DELETE_HOOKS, slug, keeper, trash)
+        self._drop_derived(old, counts)
+        counts["projects"] = self._rewrite_project_members(old, new)
+        counts["notes"] = self._edit_notes(note_link_renamer(old, new))
+        self._after.append(("renamed", old, new))
+        logger.info("paper_slug_migrated old=%s new=%s highlights=%d pdf_refs=%d projects=%d notes=%d",
+                    old, new, counts["highlights"], counts["pdf_refs"], counts["projects"], counts["notes"])
+        return counts
+
+    def move_paper(self, old: str, new: str) -> None:
+        """Rename a paper completely: PDF, summary (and the `pdf_link` it
+        shows), then every store. `new` must be free."""
+        pdf, md = papers_dir() / f"{old}.pdf", summaries_dir() / f"{old}.md"
+        if self.files.exists(pdf):
+            self.files.move(pdf, papers_dir() / f"{new}.pdf")
+        if self.files.exists(md):
+            target = summaries_dir() / f"{new}.md"
+            self.files.move(md, target)
+            # On bytes: a summary saved in another encoding must not stop a rename.
+            text = self.files.read(target)
+            linked = re.sub(rb"^pdf_link: papers/" + re.escape(old.encode()) + rb"\.pdf(?=\r?$)",
+                            lambda _m: f"pdf_link: papers/{new}.pdf".encode(), text, count=1, flags=re.M)
+            if linked != text:
+                self.files.write(target, linked)
+        self.rename_stores(old, new)
+
+    def _merge_highlights(self, src: Path, dst: Path) -> None:
+        """Add `src`'s highlights to `dst`, skipping ids `dst` already has.
+        Highlight links in notes name a highlight by id, so the ids are kept."""
+        both = {}
+        for p in (src, dst):
+            both[p] = parse_highlights(self.files.read(p)) if self.files.exists(p) else {"highlights": []}
+            if both[p] is None:
+                raise SaveRefused("highlights_unreadable",
+                                  f"Nothing was changed: highlights/{p.name} can't be read, "
+                                  "so the two copies' highlights can't be joined.")
+        have = both[dst]
+        ids = {h.get("id") for h in have["highlights"] if isinstance(h, dict)}
+        have["highlights"] += [h for h in both[src]["highlights"]
+                               if isinstance(h, dict) and h.get("id") not in ids]
+        self.files.write(dst, json_bytes(have))
+
+    def remove_paper(self, slug: str, trash: Path, keeper: str | None = None) -> dict:
+        """Take a paper out of the library. Its PDF, summary and KEPT stores
+        (as `<store>.json`) move into `trash`, an existing empty folder, so a
+        delete can be undone by hand; DERIVED stores are dropped.
+
+        `keeper` is another copy of the same paper that stays. Notes' links,
+        projects and highlights are re-pointed to it (highlights are merged,
+        and the deleted copy's file still goes to the trash). With no keeper,
+        the paper leaves every project and note links to it become plain
+        text. Returns counts."""
+        counts = _no_counts()
+        for f in (papers_dir() / f"{slug}.pdf", summaries_dir() / f"{slug}.md"):
+            if self.files.exists(f):
+                self.files.move(f, trash / f.name)
+        for name, dir_fn in KEPT_STORES:
+            src = dir_fn() / f"{slug}.json"
+            if self.files.exists(src):
+                if keeper and name == "highlights":
+                    self._merge_highlights(src, dir_fn() / f"{keeper}.json")
+                self.files.move(src, trash / f"{name}.json")
+                counts[name] = 1
+        self._drop_derived(slug, counts)
+        counts["projects"] = self._rewrite_project_members(slug, keeper)
+        counts["notes"] = self._edit_notes(note_link_renamer(slug, keeper) if keeper
+                                           else note_link_unlinker(slug))
+        self._after.append(("removed", slug, keeper, trash))
+        return counts
+
+    def close_suffix_gap(self, removed: str) -> list[tuple[str, str]]:
+        """After `removed` leaves its author-year group (deleted, or renamed
+        to another year or author), move every later member down one place,
+        so `roe-2025`, `-1`, `-3` becomes `roe-2025`, `-1`, `-2`.
+
+        Imports fill the first free number, so a gap left open would number
+        the next import out of order. Members move in ascending order, so
+        each target is already free. Returns the (old, new) pairs."""
+        gi = _group_and_index(removed)
+        if not gi:
+            return []
+        base, gone = gi
+        later = []
+        for md in self.files.glob(summaries_dir(), f"{base}*.md"):
+            g = _group_and_index(md.stem)
+            if g and g[0] == base and g[1] > gone:
+                later.append(g[1])
+        moves = []
+        expected = gone
+        for idx in sorted(later):
+            old, new = _slug_at(base, idx), _slug_at(base, expected)
+            if self.files.exists(papers_dir() / f"{new}.pdf") or self.files.exists(summaries_dir() / f"{new}.md"):
+                logger.warning("slug_renumber_blocked old=%s new=%s", old, new)
+                break
+            self.move_paper(old, new)
+            moves.append((old, new))
+            expected += 1
+        if moves:
+            logger.info("paper_slugs_renumbered removed=%s moves=%s", removed,
+                        ",".join(f"{a}>{b}" for a, b in moves))
+        return moves
+
+    # ---- Making it happen ----
+
+    def commit(self) -> None:
+        try:
+            self.files.commit()
+        except OSError as exc:
+            logger.warning("paper_moves_refused half_done=%s", self.files.half_done, exc_info=True)
+            name = Path(exc.filename or "").name
+            what = f"{name} could not be changed" if name else "a file could not be changed"
+            raise SaveRefused("cannot_change", (
+                f"This was stopped partway because {what}, and not everything could be put back. No file is lost; "
+                "check the papers of this author and year." if self.files.half_done else
+                f"Nothing was changed: {what}. It may be read-only, in use, or the disk may be full.")) from exc
+        for p, (revision, *edits) in self._note_edits.items():
+            _link_edits.setdefault(p, []).extend((revision, e) for e in edits)
+        for what, *args in self._after:
+            if what == "renamed":
+                _run_hooks(RENAME_HOOKS, *args)
+            else:
+                _run_hooks(DELETE_HOOKS, *args)
+
+
+def _no_counts() -> dict:
+    return {"highlights": 0, "citers": 0, "pdf_refs": 0, "projects": 0, "notes": 0}
+
+
+def migrate_paper_slug(old: str, new: str) -> dict:
+    """`PaperMoves.rename_stores` on its own, for a paper whose PDF and
+    summary already have the new name."""
+    moves = PaperMoves()
+    counts = moves.rename_stores(old, new)
+    moves.commit()
     return counts
 
 
 # A collision suffix is `-N` AFTER the four-digit year. A bare `-\d+$`
-# also matches the year itself — `pan-2025` would strip to `pan` and
-# compare unequal to `pan-2025-1`, which is exactly the rename this
+# also matches the year itself — `doe-2025` would strip to `pan` and
+# compare unequal to `doe-2025-1`, which is exactly the rename this
 # exists to prevent. (Same trap as the 2026-09-17 slug-collision probe.)
 _SUFFIX = re.compile(r"(?<=-\d{4})-\d+$")
 
 
 def differs_only_by_suffix(a: str, b: str) -> bool:
-    """`pan-2025-1` vs `pan-2025`: the same paper under a collision suffix.
+    """`doe-2025-1` vs `doe-2025`: the same paper under a collision suffix.
 
     Re-extract must not rename for this alone. The suffix records that a
     same-author-same-year paper existed at import time; dropping it later
@@ -279,7 +393,7 @@ _GROUPED = re.compile(r"^(.+-\d{4})(?:-(\d+))?$")
 
 
 def _group_and_index(slug: str) -> tuple[str, int] | None:
-    """`li-2025` → ("li-2025", 0); `li-2025-3` → ("li-2025", 3); a slug
+    """`roe-2025` → ("roe-2025", 0); `roe-2025-3` → ("roe-2025", 3); a slug
     with no year (a raw file name) → None."""
     m = _GROUPED.match(slug or "")
     return (m.group(1), int(m.group(2) or 0)) if m else None
@@ -287,52 +401,3 @@ def _group_and_index(slug: str) -> tuple[str, int] | None:
 
 def _slug_at(base: str, index: int) -> str:
     return base if index == 0 else f"{base}-{index}"
-
-
-def move_paper(old: str, new: str) -> None:
-    """Rename a paper completely: PDF, summary (and the `pdf_link` it
-    shows), then every store `migrate_paper_slug` owns. `new` must be
-    free."""
-    pdf, md = papers_dir() / f"{old}.pdf", summaries_dir() / f"{old}.md"
-    if pdf.exists():
-        pdf.rename(papers_dir() / f"{new}.pdf")
-    if md.exists():
-        text = md.read_text(encoding="utf-8")
-        text = re.sub(r"^pdf_link: papers/" + re.escape(old) + r"\.pdf$",
-                      f"pdf_link: papers/{new}.pdf", text, count=1, flags=re.M)
-        (summaries_dir() / f"{new}.md").write_text(text, encoding="utf-8")
-        md.unlink()
-    migrate_paper_slug(old, new)
-
-
-def close_suffix_gap(removed: str) -> list[tuple[str, str]]:
-    """After `removed` leaves its author-year group (deleted, or renamed
-    to another year or author), move every later member down one place,
-    so `li-2025`, `-1`, `-3` becomes `li-2025`, `-1`, `-2`.
-
-    Imports fill the first free number, so a gap left open would number
-    the next import out of order. Members move in ascending order, so
-    each target is already free. Returns the (old, new) pairs."""
-    gi = _group_and_index(removed)
-    if not gi:
-        return []
-    base, gone = gi
-    later = []
-    for md in summaries_dir().glob(f"{base}*.md"):
-        g = _group_and_index(md.stem)
-        if g and g[0] == base and g[1] > gone:
-            later.append(g[1])
-    moves = []
-    expected = gone
-    for idx in sorted(later):
-        old, new = _slug_at(base, idx), _slug_at(base, expected)
-        if (papers_dir() / f"{new}.pdf").exists() or (summaries_dir() / f"{new}.md").exists():
-            logger.warning("slug_renumber_blocked old=%s new=%s", old, new)
-            break
-        move_paper(old, new)
-        moves.append((old, new))
-        expected += 1
-    if moves:
-        logger.info("paper_slugs_renumbered removed=%s moves=%s", removed,
-                    ",".join(f"{a}>{b}" for a, b in moves))
-    return moves
