@@ -116,7 +116,8 @@ def write_json(path: Path, data) -> None:
     write_bytes(path, json_bytes(data))
 
 
-def _move(src: Path, dst: Path) -> None:
+def move_file(src: Path, dst: Path) -> None:
+    """Give a file another name, which must be free."""
     if os.path.lexists(dst):
         raise FileExistsError(errno.EEXIST, "The name is taken", str(dst))
     try:
@@ -207,8 +208,8 @@ class Changes:
                     else:                       # set aside until all has worked
                         src, dst = step[1], _hidden(step[1])
                         aside.append(dst)
-                    _move(src, dst)
-                    undo.append((_move, dst, src))
+                    move_file(src, dst)
+                    undo.append((move_file, dst, src))
                 for part, target in staged:
                     old = target.read_bytes() if target.exists() else None
                     switch(part, target)

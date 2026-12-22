@@ -2,10 +2,9 @@
 // bar shown when one is refused.
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
-const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
-const { loadInVM } = require("./harness");
+const { loadInVM, readText } = require("./harness");
 
 const VIEWER = "/vendor/pdfjs/web/viewer.html?file=" + encodeURIComponent("/pdf/roe-2025?paper=p1-2") + "#zoom=page-width";
 
@@ -239,7 +238,7 @@ test("a newer version of a kept highlight wins", async () => {
 
 /** One top-level function of a file that can't be loaded whole. */
 function cut(file, head) {
-  const src = fs.readFileSync(path.join(__dirname, "../../src", file), "utf8"), a = src.indexOf(head);
+  const src = readText(path.join(__dirname, "../../src", file)), a = src.indexOf(head);
   return src.slice(a, src.indexOf("\n}\n", a) + 3);
 }
 

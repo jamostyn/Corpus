@@ -22,7 +22,6 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 import re
 import threading
 import time as _time
@@ -38,7 +37,7 @@ from library_lock import SaveRefused, writing
 
 from _api_http import normalize_doi
 from _paths import corpus_root, inbox_dir, papers_dir, summaries_dir
-from safe_write import write_bytes
+from safe_write import move_file, write_bytes
 from slug_migration import PaperMoves, differs_only_by_suffix
 
 logger = logging.getLogger("corpus.extract_api")
@@ -198,7 +197,7 @@ def _process_inbox_pdf(source_pdf: Path, original_name: str | None = None) -> di
                 return {"filename": name, "status": "collision", "slug": final_slug}
 
             if source_pdf.resolve() != final_pdf.resolve():
-                source_pdf.rename(final_pdf)
+                move_file(source_pdf, final_pdf)
 
             target_md = summaries_dir() / f"{final_slug}.md"
             body = render_summary(final_slug, final_pdf,
@@ -314,7 +313,7 @@ def _save_upload(upload, inbox_pdf: Path) -> None:
     part = inbox_pdf.with_name(f".{inbox_pdf.name}.part")
     try:
         upload.save(str(part))
-        os.rename(part, inbox_pdf)
+        move_file(part, inbox_pdf)
     finally:
         part.unlink(missing_ok=True)
 

@@ -19,7 +19,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from library_lock import writing
-from safe_write import check_may_change, keep_look, real_file
+from safe_write import check_may_change, keep_look, real_file, switch
 
 
 class Unsafe(Exception):
@@ -81,7 +81,7 @@ class CheckedWrites:
             with writing():
                 if not md.exists() or md.read_bytes() != seen:
                     return False
-                os.replace(part, target)
+                switch(part, target)
                 done = True
             return True
         finally:
