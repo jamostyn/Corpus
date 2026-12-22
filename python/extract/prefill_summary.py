@@ -45,6 +45,7 @@ sys.path.insert(0, str(_SCRIPT_DIR))
 import re                                                            # noqa: E402
 import unicodedata                                                   # noqa: E402
 
+import record_versions                                              # noqa: E402
 from extract_metadata import extract_metadata                       # noqa: E402
 from extract_references import extract_references_from_crossref     # noqa: E402
 
@@ -430,6 +431,8 @@ def render_frontmatter(slug: str, meta: dict,
         f"citation_count: {meta['citation_count'] if isinstance(meta.get('citation_count'), int) else 'unknown'}",
         f"citation_count_as_of: {now}",
         "schema_version: corpus-v0.1",
+        # Which fields this Corpus knows to save (record_versions.py).
+        f"record_version: {record_versions.CURRENT}",
         f"metadata_source: {_yaml_str((meta.get('sources') or ['unknown'])[0] if meta.get('sources') else 'unknown')}",
         f"refs_source: {meta.get('refs_source') or 'none'}",
     ])
@@ -447,6 +450,10 @@ def render_frontmatter(slug: str, meta: dict,
         _emit_scalar_if(lines, f, meta.get(f))
     for f in ("issn", "isbn", "alternative_ids", "subjects"):
         _emit_list_quoted_if(lines, f, meta.get(f))
+    # ISSN-L names the journal; publisher_org is the publishing
+    # organisation (`publisher` holds where the work appeared).
+    for f in ("issn_l", "oa_source_id", "publisher_org"):
+        _emit_scalar_if(lines, f, meta.get(f))
     _emit_int_if(lines, "references_count", meta.get("references_count"))
 
     # ---- Retraction + updates + funder + license + event ---------------
@@ -530,6 +537,16 @@ def render_frontmatter(slug: str, meta: dict,
 _REFS_HEADER = "## References\n"
 
 
+def prefetch_references(meta: dict) -> dict:
+    """Fetch the Crossref reference list now and keep it in `meta`, so that
+    render_summary needs no network. For callers that render while they hold
+    the library lock (`library_lock`)."""
+    doi = (meta.get("doi") or "").strip()
+    meta["_crossref_refs"] = (extract_references_from_crossref(doi)
+                              if doi and doi != "unknown" else [])
+    return meta
+
+
 def render_summary(slug: str, pdf: Path,
                     existing_target: Path | None = None,
                     meta: dict | None = None) -> str:
@@ -552,10 +569,9 @@ def render_summary(slug: str, pdf: Path,
     """
     if meta is None:
         meta = extract_metadata(pdf)
-    doi = (meta.get("doi") or "").strip()
-    refs = []
-    if doi and doi != "unknown":
-        refs = extract_references_from_crossref(doi)
+    if "_crossref_refs" not in meta:
+        prefetch_references(meta)
+    refs = meta["_crossref_refs"]
 
     # Cross-check against Semantic Scholar's reference list (DOIs only,
     # stored under _ss_reference_dois by _from_semanticscholar). Adds a

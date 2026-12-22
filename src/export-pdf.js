@@ -10,6 +10,7 @@ window.ExportPdf = (function () {
     .then(r => r.json());
   const $id = (id) => document.getElementById(id);
   const esc = (s) => String(s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+  const DEFAULT_INTRO = "Pick a folder to save a copy of this paper in. The paper in your library is not changed.";
   let clearTimer = null;
 
   /** The two buttons, side by side (they wrap rather than overlap). */
@@ -28,6 +29,26 @@ window.ExportPdf = (function () {
     return null;
   }
 
+  const _papers = (n) => `${n} paper${n === 1 ? "" : "s"}`;
+
+  /** What the page says after a note's batch export (answer of /api/note/<id>/export-pdfs).
+   *  Plain lines so they can be selected and copied. -> {kind, text, lines, sticky} or null. */
+  function noteMessageFor(r) {
+    if (r.status === "no_papers") return { kind: "ok", text: "This note links no papers.", lines: [] };
+    if (r.status !== "done") return null;
+    const n = r.saved.length;
+    const lines = [r.folder];
+    r.saved.forEach(p => lines.push(`Saved: ${p.name}`));
+    r.skipped.forEach(p => lines.push(p.reason === "no_pdf"
+      ? `Skipped, no PDF: ${p.title}` : `Skipped, no longer in the library: ${p.title}`));
+    r.failed.forEach(p => lines.push(`Failed: ${p.title}: ${p.message}`));
+    if (r.not_tried) lines.push(`Not tried: ${_papers(r.not_tried)} more (the folder could not be used).`);
+    const bits = [`Saved ${n} PDF${n === 1 ? "" : "s"}`];
+    if (r.skipped.length) bits.push(`${r.skipped.length} skipped`);
+    if (r.failed.length) bits.push(`${r.failed.length} failed`);
+    return { kind: r.failed.length ? "err" : "ok", text: bits.join(", ") + ".", lines, sticky: true };
+  }
+
   /** Message strip in the page flow under the paper's header (nothing is covered). */
   function show(host, msg) {
     const box = host.querySelector(".pd-export-msg");
@@ -40,16 +61,17 @@ window.ExportPdf = (function () {
       `</div><button type="button" class="btn ghost pd-export-close" aria-label="Close message">✕</button>`;
     box.hidden = false;
     box.querySelector(".pd-export-close").onclick = () => { box.hidden = true; };
-    if (msg.kind === "ok") clearTimer = setTimeout(() => { box.hidden = true; }, 8000);
+    if (msg.kind === "ok" && !msg.sticky) clearTimer = setTimeout(() => { box.hidden = true; }, 8000);
   }
 
   /** Ask for a folder. -> Promise of {tick} or null (cancelled). `note` is the line above the choices. */
-  function ask(note, tickDefault) {
+  function ask(note, tickDefault, intro) {
     const overlay = $id("export-dialog"), tick = $id("export-tick"), go = $id("export-go"), no = $id("export-cancel");
     const noteEl = $id("export-note");
     noteEl.textContent = note || "";
     noteEl.hidden = !note;
     tick.checked = tickDefault;
+    $id("export-intro").textContent = intro || DEFAULT_INTRO;
     const cameFrom = document.activeElement;
     return new Promise((resolve) => {
       const stops = [tick, no, go];
@@ -113,6 +135,31 @@ window.ExportPdf = (function () {
     if (m) show(host, m);
   }
 
+  /** A note's "Export linked papers…" button: ask, then one request saves every linked paper.
+   *  `host` holds the message strip; `beforeRun` lands pending note edits first. */
+  function wireNote(button, host, noteId, beforeRun) {
+    button.addEventListener("click", async () => {
+      button.disabled = true;
+      try {
+        if (beforeRun) await beforeRun();
+        const answer = await ask("", false,
+          "Pick a folder to save a copy of the PDF of every paper this note links. Your library is not changed.");
+        if (!answer) return;
+        const r = await post(`/api/note/${encodeURIComponent(noteId)}/export-pdfs`, { make_default: answer.tick });
+        if (r.status === "no_dialog") {
+          show(host, { kind: "err", text: "Exporting all linked papers needs the Corpus app window; in a browser, use Export PDF on each paper.", lines: [] });
+          return;
+        }
+        const m = noteMessageFor(r);
+        if (m) show(host, m);
+      } catch (e) {
+        show(host, { kind: "err", text: "The PDFs were not exported. Corpus could not be reached.", lines: [] });
+      } finally {
+        button.disabled = false;
+      }
+    });
+  }
+
   /** Wire the buttons inside `host` (the paper page). */
   function wire(host) {
     host.querySelectorAll("[data-export]").forEach(b =>
@@ -148,5 +195,5 @@ window.ExportPdf = (function () {
     });
   }
 
-  return { buttonsHtml, messageFor, wire, refreshSettings, wireSettings };
+  return { buttonsHtml, messageFor, noteMessageFor, wireNote, wire, refreshSettings, wireSettings };
 })();

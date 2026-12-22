@@ -102,7 +102,7 @@ def test_a_gap_in_the_numbering_is_filled_not_skipped(corpus_dir):
     first free one.
 
     The case: `-2` exists with no `-1`. The corpus already contains
-    slugs like this (`pan-2025-1` with no `-2`), and 56 of the 1108
+    slugs like this (`doe-2025-1` with no `-2`), and 56 of the 1108
     queued imports carry a suffix. `-1` is free, so `-1` is correct —
     Corpus attaches no meaning to the number, so a gap is just a gap."""
     _put(corpus_dir, "smith-2020", "10.1000/a")

@@ -38,6 +38,11 @@ EXPECTED_BRIDGE_METHODS = {
     # 2026-09-21: a note window's PDF panel claims/releases the paper it
     # shows, so the same paper cannot be edited in two windows.
     "set_panel_paper",
+    # One place per PDF: what the main window shows, bringing the window that
+    # has a PDF to the front, and having it let go.
+    "claim_pdf",
+    "raise_pdf",
+    "take_pdf",
     # 2026-10-29: a project's references exported to a file the user picks.
     "save_text_file",
 }

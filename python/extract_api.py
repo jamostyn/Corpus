@@ -10,6 +10,8 @@ Owns:
   * /api/scan                 — prefill any PDF in papers/ that
                                 doesn't yet have a summary
   * `_resolve_slug_collision` — same-DOI overwrite vs -1/-2 suffix
+  * `replace_summary`         — the one way Re-extract and Edit details
+                                save over an existing summary
   * `_kick_enrichment` +
     `_prefetch_enrichment_for_slug` — background OA-cache warming
                                 after a fresh extract
@@ -20,28 +22,32 @@ from __future__ import annotations
 
 import json
 import logging
+import os
+import re
 import threading
 import time as _time
+from contextlib import contextmanager
+from datetime import datetime, timezone
 from pathlib import Path
 
 from flask import Blueprint, abort, jsonify, request
 
-from _api_common import require_corpus_or_abort
+from _api_common import require_corpus_or_abort, same_paper_or_refuse
 import progress
+from library_lock import SaveRefused, writing
 
 from _api_http import normalize_doi
-from _paths import inbox_dir, papers_dir, summaries_dir
-from slug_migration import close_suffix_gap, differs_only_by_suffix, migrate_paper_slug
+from _paths import corpus_root, inbox_dir, papers_dir, summaries_dir
+from safe_write import write_bytes
+from slug_migration import PaperMoves, differs_only_by_suffix
 
 logger = logging.getLogger("corpus.extract_api")
 
 
 extract_bp = Blueprint("extract", __name__)
 
-# One import at a time. The progress channel holds one job, and two
-# imports also race over the same inbox files.
-_BUSY = {"error": "busy",
-         "description": "An import is already running — try again when it finishes."}
+# One import at a time (`progress.busy()` otherwise). The progress channel
+# holds one job, and two imports also race over the same inbox files.
 
 
 # ---------- Slug collisions -----------------------------------------
@@ -113,14 +119,12 @@ def _prefetch_enrichment_for_slug(slug: str) -> None:
         if not md.exists():
             return
         fm, _ = parse_frontmatter(md.read_text(encoding="utf-8", errors="replace"))
-        # Journal by ISSN (first ISSN wins — same rule as _aggregate_journals).
-        issns = fm.get("issn") or []
-        if isinstance(issns, str): issns = [issns]
-        for i in issns[:1]:
-            if str(i).strip():
-                enrich_journal_by_issn(str(i).strip())
-                _time.sleep(0.15)
-                break
+        # Journal by the ISSN its key uses (identity.journals).
+        from identity.journals import enrichment_issn, paper_issns
+        issn = enrichment_issn(*paper_issns(fm))
+        if issn:
+            enrich_journal_by_issn(issn)
+            _time.sleep(0.15)
         # Authors + institutions from oa_authors JSON block.
         raw = fm.get("oa_authors") or []
         if isinstance(raw, str) and raw.strip().startswith("["):
@@ -165,13 +169,13 @@ def _process_inbox_pdf(source_pdf: Path, original_name: str | None = None) -> di
     and /api/scan (which sweeps whatever's sitting in inbox from a
     manual drag). Any exception falls through as `status: failed` so
     a bad PDF doesn't tank the whole batch."""
-    from prefill_summary import render_summary, canonical_slug_for
+    from prefill_summary import canonical_slug_for, prefetch_references, render_summary
     from extract_metadata import extract_metadata
 
     name = original_name or source_pdf.name
     temp_slug = source_pdf.stem
     try:
-        meta  = extract_metadata(source_pdf)
+        meta  = prefetch_references(extract_metadata(source_pdf))
         canon = canonical_slug_for(meta)
         # Metadata too thin for a canonical slug (no year, or no
         # surname): fall back to the inbox filename. That path used to
@@ -179,24 +183,28 @@ def _process_inbox_pdf(source_pdf: Path, original_name: str | None = None) -> di
         # summary would overwrite it. The filename is never an input to
         # `canonical_slug_for` by design, but it is the last resort
         # here, and a last resort still needs the same guard.
-        final_slug = _resolve_slug_collision(canon or temp_slug,
-                                             meta.get("doi") or "")
+        # The name is chosen and used in one hold, or a rename could take
+        # it in between.
+        with writing():
+            final_slug = _resolve_slug_collision(canon or temp_slug,
+                                                 meta.get("doi") or "")
 
-        final_pdf = papers_dir() / f"{final_slug}.pdf"
-        if final_pdf.exists() and final_pdf.resolve() != source_pdf.resolve():
-            # Collision — canonical PDF already lives in papers/ but the
-            # inbox one is a different file. Don't clobber; report so
-            # the user can inspect.
-            logger.warning("inbox_collision src=%s target=%s", source_pdf, final_pdf)
-            return {"filename": name, "status": "collision", "slug": final_slug}
+            final_pdf = papers_dir() / f"{final_slug}.pdf"
+            if final_pdf.exists() and final_pdf.resolve() != source_pdf.resolve():
+                # Collision — canonical PDF already lives in papers/ but the
+                # inbox one is a different file. Don't clobber; report so
+                # the user can inspect.
+                logger.warning("inbox_collision src=%s target=%s", source_pdf, final_pdf)
+                return {"filename": name, "status": "collision", "slug": final_slug}
 
-        if source_pdf.resolve() != final_pdf.resolve():
-            source_pdf.rename(final_pdf)
+            if source_pdf.resolve() != final_pdf.resolve():
+                source_pdf.rename(final_pdf)
 
-        target_md = summaries_dir() / f"{final_slug}.md"
-        body = render_summary(final_slug, final_pdf,
-                                existing_target=target_md, meta=meta)
-        target_md.write_text(body, encoding="utf-8")
+            target_md = summaries_dir() / f"{final_slug}.md"
+            body = render_summary(final_slug, final_pdf,
+                                    existing_target=target_md, meta=meta)
+            kept = keep_own_text(final_slug, summary_bytes(final_slug), body.encode("utf-8"))
+            write_bytes(target_md, body.encode("utf-8"))
         _kick_enrichment(final_slug)
         logger.info("inbox_processed src=%s slug=%s", name, final_slug)
         return {
@@ -204,7 +212,12 @@ def _process_inbox_pdf(source_pdf: Path, original_name: str | None = None) -> di
             "status":   "extracted",
             "slug":     final_slug,
             "renamed":  final_slug != temp_slug,
+            "kept_copy": kept,
         }
+    except SaveRefused as e:
+        # Still in the inbox; the next Scan takes it.
+        logger.warning("inbox_save_refused src=%s", name)
+        return {"filename": name, "status": "busy", "error": e.description}
     except Exception as e:
         logger.warning("inbox_process_failed src=%s", name, exc_info=True)
         return {
@@ -284,6 +297,28 @@ def _after_import(slugs: list[str], job: "progress.Job | None" = None) -> None:
 
 # ---------- Endpoints -----------------------------------------------
 
+@contextmanager
+def _ended_on_error(job: "progress.Job"):
+    """An import that breaks off must give its job up: a job that never ends
+    blocks Add PDFs, Scan and Refresh papers until a restart."""
+    try:
+        yield
+    except BaseException as exc:
+        job.finish(f"stopped: {type(exc).__name__}")
+        raise
+
+
+def _save_upload(upload, inbox_pdf: Path) -> None:
+    """Whole or not at all: half a PDF in the inbox would be read in as a
+    paper by the next Scan."""
+    part = inbox_pdf.with_name(f".{inbox_pdf.name}.part")
+    try:
+        upload.save(str(part))
+        os.rename(part, inbox_pdf)
+    finally:
+        part.unlink(missing_ok=True)
+
+
 @extract_bp.route("/api/extract", methods=["POST"])
 def extract():
     """Accept one or more PDF uploads. Each upload:
@@ -308,61 +343,139 @@ def extract():
         return jsonify({"error": "no_files"}), 400
     job = progress.start("Adding papers", import_phases(["Reading PDFs"]))
     if job is None:
-        return jsonify(_BUSY), 409
-    for i, f in enumerate(files, 1):
-        name = Path(f.filename or "unknown.pdf").name
-        job.step("Reading PDFs", name, i, len(files))
-        inbox_pdf = inbox_dir() / name
+        return jsonify(progress.busy()), 409
+    with _ended_on_error(job):
+        for i, f in enumerate(files, 1):
+            name = Path(f.filename or "unknown.pdf").name
+            job.step("Reading PDFs", name, i, len(files))
+            inbox_pdf = inbox_dir() / name
 
-        # Same-name check — prevents accidental re-adds from silently
-        # overwriting an inbox PDF that's already queued. User can
-        # rename or Re-extract the existing paper if that's what they
-        # meant.
-        if inbox_pdf.exists():
-            results.append({"filename": name, "status": "exists"})
-            continue
-        f.save(str(inbox_pdf))
-        results.append(_process_inbox_pdf(inbox_pdf, original_name=name))
-    added_slugs = [r["slug"] for r in results if r.get("status") == "extracted" and r.get("slug")]
-    added = sum(1 for r in results if r.get("status") == "extracted")
-    if added:
-        _after_import(added_slugs, job)
-    else:
-        job.finish()
+            # Same-name check — prevents accidental re-adds from silently
+            # overwriting an inbox PDF that's already queued. User can
+            # rename or Re-extract the existing paper if that's what they
+            # meant.
+            if inbox_pdf.exists():
+                results.append({"filename": name, "status": "exists"})
+                continue
+            try:
+                _save_upload(f, inbox_pdf)
+            except OSError as exc:
+                logger.warning("upload_save_failed src=%s", name, exc_info=True)
+                results.append({"filename": name, "status": "failed",
+                                "error": f"could not be saved: {exc.strerror or exc}"})
+                continue
+            results.append(_process_inbox_pdf(inbox_pdf, original_name=name))
+        added_slugs = [r["slug"] for r in results if r.get("status") == "extracted" and r.get("slug")]
+        added = sum(1 for r in results if r.get("status") == "extracted")
+        if added_slugs:
+            _after_import(added_slugs, job)
+        else:
+            job.finish()
     return jsonify({"results": results, "added": added})
 
 
-def rename_to_canonical(slug: str, pdf: Path, canon: str, doi: str) -> tuple[str, Path, bool]:
-    """Rename a paper's PDF to its canonical slug and carry everything
-    keyed by the slug with it. Returns (final slug, final PDF, renamed).
-
-    The OLD summary is removed; the caller writes the new one. Shared by
-    Re-extract and Edit details so both follow the same rules."""
-    # Never rename for a collision suffix alone (`pan-2025-1` → `pan-2025`).
+def canonical_name(slug: str, canon: str, doi: str) -> str:
+    """The name the paper should have: `canon` (or its next free number)
+    when that is really another name and free, else `slug`."""
+    # Never rename for a collision suffix alone (`doe-2025-1` → `doe-2025`).
     # That is how a paper was wrongly renamed on 2026-09-21 — see
     # slug_migration.differs_only_by_suffix for why the suffix stays.
     if not canon or canon == slug or differs_only_by_suffix(canon, slug):
-        return slug, pdf, False
+        return slug
     candidate = _resolve_slug_collision(canon, doi)
-    final_pdf = papers_dir() / f"{candidate}.pdf"
-    final_md  = summaries_dir() / f"{candidate}.md"
-    # Only rename if both target names are free. If the collision
-    # resolver handed us back the SAME slug we're already at (because
-    # existing summary has the same DOI), skip the rename — we're
-    # already correctly canonical, just re-write in place.
-    if candidate == slug or final_pdf.exists() or final_md.exists():
-        return slug, pdf, False
-    pdf.rename(final_pdf)
-    old_md = summaries_dir() / f"{slug}.md"
-    if old_md.exists():
-        old_md.unlink()
-    # The PDF and summary are only two of the stores keyed by slug.
-    # Highlights, cached refs, project membership and note links
-    # move with them, or the paper loses all of them silently.
-    migrate_paper_slug(slug, candidate)
-    # The paper left its old author-year group; close the gap it left.
-    close_suffix_gap(slug)
-    return candidate, final_pdf, True
+    # Only rename if both target names are free. The collision resolver may
+    # hand back a taken name (an existing summary with the same DOI).
+    if (papers_dir() / f"{candidate}.pdf").exists() or (summaries_dir() / f"{candidate}.md").exists():
+        return slug
+    return candidate
+
+
+def summary_bytes(slug: str) -> bytes | None:
+    """The summary as it is on disk now, or None when there is none."""
+    try:
+        return (summaries_dir() / f"{slug}.md").read_bytes()
+    except FileNotFoundError:
+        return None
+
+
+# A reference line as Corpus writes it (`Reference.to_md_line`).
+_OWN_LINE = re.compile(r"(## References|- .* — .+|)\s*")
+_FIELD = re.compile(r"^([A-Za-z_][\w-]*):", re.M)
+
+
+def _parts(raw: bytes) -> tuple[set, list[str]]:
+    """(front matter field names, lines below the front matter)."""
+    text = raw.decode("utf-8", errors="replace").replace("\r\n", "\n")
+    head, mark, below = text[4:].partition("\n---\n") if text.startswith("---\n") else ("", "", text)
+    return set(_FIELD.findall(head)), below.split("\n")
+
+
+def keep_own_text(slug: str, old: bytes | None, new: bytes) -> str:
+    """Before `new` replaces the summary `old`: when `old` holds lines Corpus
+    does not write, or a field `new` leaves out, copy the whole file to
+    `<library>/backups/summaries/`. Returns the copy's place in the library,
+    "" when there was nothing to keep. Refuses the save when the copy can't
+    be made. A field's value changed by hand can't be told from a looked-up one."""
+    if not old or old == new:
+        return ""
+    fields, lines = _parts(old)
+    if fields <= _parts(new)[0] and all(_OWN_LINE.fullmatch(line) for line in lines):
+        return ""
+    folder = corpus_root() / "backups" / "summaries"
+    name = f"{slug}-{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}"
+    n = 1
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        while (copy := folder / (f"{name}.md" if n == 1 else f"{name}-{n}.md")).exists():
+            n += 1
+        write_bytes(copy, old)
+        if copy.read_bytes() != old:
+            raise OSError("the copy differs")
+    except OSError as exc:
+        logger.warning("summary_copy_failed slug=%s", slug, exc_info=True)
+        raise SaveRefused("copy_failed", "Nothing was changed: the old summary holds text of your own, and a copy "
+                                         "of it could not be saved first. The disk may be full.") from exc
+    logger.info("summary_copy_kept slug=%s file=%s", slug, copy.name)
+    return f"backups/summaries/{copy.name}"
+
+
+def replace_summary(slug: str, seen: bytes | None, meta: dict) -> tuple[str, bool, str]:
+    """Save `meta` as the paper's summary, renaming the paper when its
+    canonical slug changed. Returns (final slug, renamed, where a copy of the
+    old summary was kept or "", see `keep_own_text`).
+
+    `seen` is `summary_bytes(slug)` from before the caller looked anything
+    up. A lookup takes seconds; if the paper was edited, renamed or deleted
+    meanwhile, SaveRefused is raised and nothing is written, so this save
+    never undoes one it did not know about."""
+    from prefill_summary import canonical_slug_for, prefetch_references, render_summary
+    prefetch_references(meta)
+    canon = canonical_slug_for(meta)
+    pdf = papers_dir() / f"{slug}.pdf"
+    with writing():
+        if not pdf.exists() or summary_bytes(slug) != seen:
+            logger.warning("summary_save_refused_changed slug=%s", slug)
+            raise SaveRefused("changed", "This paper was changed or renamed while its details were "
+                                         "being looked up. Nothing was overwritten; reopen it and try again.")
+        final_slug = canonical_name(slug, canon, meta.get("doi") or "")
+        renamed = final_slug != slug
+        target = summaries_dir() / f"{final_slug}.md"
+        # `added_at` is kept when the slug is unchanged; a renamed paper
+        # starts a fresh date.
+        body = render_summary(final_slug, pdf, existing_target=None if renamed else target,
+                              meta=meta).encode("utf-8")
+        kept = keep_own_text(slug, seen, body)
+        if not renamed:
+            write_bytes(target, body)
+        else:
+            # Highlights, project membership and note links move with the
+            # PDF and summary, and the group it leaves closes its gap.
+            moves = PaperMoves()
+            moves.move_paper(slug, final_slug)
+            moves.files.write(target, body)
+            moves.close_suffix_gap(slug)
+            moves.commit()
+    return final_slug, renamed, kept
 
 
 @extract_bp.route("/api/paper/<slug>/re-extract", methods=["POST"])
@@ -383,37 +496,31 @@ def re_extract(slug):
     pdf = papers_dir() / f"{slug}.pdf"
     if not pdf.exists():
         abort(404, description="pdf_missing")
-    from prefill_summary import render_summary, canonical_slug_for
     from extract_metadata import extract_metadata
 
     # A paper the user corrected with Edit details is re-read from that
     # correction, not looked up again — the lookup is what was wrong.
     from _fm import parse_frontmatter
     from paper_details import user_metadata_from_fm
-    current = summaries_dir() / f"{slug}.md"
+    with writing():
+        same_paper_or_refuse(slug)
+        seen = summary_bytes(slug)
     fm = {}
-    if current.exists():
+    if seen is not None:
         try:
-            fm, _ = parse_frontmatter(current.read_text(encoding="utf-8"))
+            fm, _ = parse_frontmatter(seen.decode("utf-8").replace("\r\n", "\n"))
         except Exception:
             fm = {}
     meta = user_metadata_from_fm(fm or {})
     if meta == {}:
         abort(502, description="doi_lookup_failed")
     if meta is None:
-        # Pre-extract metadata so we can compute the canonical slug
-        # BEFORE writing the summary — same order /api/extract uses.
         meta = extract_metadata(pdf)
-    final_slug, pdf, renamed = rename_to_canonical(slug, pdf, canonical_slug_for(meta),
-                                                   meta.get("doi") or "")
-
-    target = summaries_dir() / f"{final_slug}.md"
-    body = render_summary(final_slug, pdf, existing_target=target, meta=meta)
-    target.write_text(body, encoding="utf-8")
+    final_slug, renamed, kept = replace_summary(slug, seen, meta)
     # Re-extract may have introduced new authors/institutions (e.g. if
     # the resolved DOI changed) — warm their enrichment cache too.
     _kick_enrichment(final_slug)
-    return jsonify({"ok": True, "slug": final_slug, "renamed": renamed,
+    return jsonify({"ok": True, "slug": final_slug, "renamed": renamed, "kept_copy": kept,
                     "previous_slug": slug if renamed else None})
 
 
@@ -428,7 +535,8 @@ def scan():
          directly into papers/.
     """
     require_corpus_or_abort()
-    from prefill_summary import render_summary
+    from extract_metadata import extract_metadata
+    from prefill_summary import prefetch_references, render_summary
 
     inbox_dir().mkdir(parents=True, exist_ok=True)
     queued = sorted(inbox_dir().glob("*.pdf"))
@@ -441,42 +549,52 @@ def scan():
         # 2026-09-22: a second Scan landing during an import made
         # the total alternate between the two inbox counts (100 and 98).
         # Both scans also raced over the same files. One at a time.
-        return jsonify(_BUSY), 409
+        return jsonify(progress.busy()), 409
 
-    # Pass 1 — process inbox drops.
-    inbox_processed = []
-    for i, pdf in enumerate(queued, 1):
-        job.step("Reading PDFs", pdf.name, i, len(queued))
-        inbox_processed.append(_process_inbox_pdf(pdf))
+    with _ended_on_error(job):
+        # Pass 1 — process inbox drops.
+        inbox_processed = []
+        for i, pdf in enumerate(queued, 1):
+            job.step("Reading PDFs", pdf.name, i, len(queued))
+            inbox_processed.append(_process_inbox_pdf(pdf))
 
-    # Pass 2 — backfill any papers/ PDF without a summary.
-    pending = [p for p in sorted(papers_dir().glob("*.pdf"))
-               if not (summaries_dir() / f"{p.stem}.md").exists()]
-    new_slugs, skipped = [], 0
-    skipped = sum(1 for _ in papers_dir().glob("*.pdf")) - len(pending)
-    for i, pdf in enumerate(pending, 1):
-        job.step("Backfilling summaries", pdf.stem, i, len(pending))
-        try:
-            body = render_summary(pdf.stem, pdf)
-            md = summaries_dir() / f"{pdf.stem}.md"
-            md.write_text(body, encoding="utf-8")
-            new_slugs.append(pdf.stem)
-            _kick_enrichment(pdf.stem)
-        except Exception:
-            logger.warning("scan_prefill_failed slug=%s", pdf.stem, exc_info=True)
-    added = sum(1 for r in inbox_processed if r.get("status") == "extracted") + len(new_slugs)
-    # Hands the progress job over to the bridge search, which keeps
-    # reporting into it. When nothing was added there is no job to hand
-    # over, so close it here.
-    if added:
-        _after_import([r["slug"] for r in inbox_processed
-                       if r.get("status") == "extracted" and r.get("slug")] + new_slugs,
-                      job)
-    else:
-        job.finish()
+        # Pass 2 — backfill any papers/ PDF without a summary.
+        pending = [p for p in sorted(papers_dir().glob("*.pdf"))
+                   if not (summaries_dir() / f"{p.stem}.md").exists()]
+        new_slugs, skipped, busy = [], 0, 0
+        skipped = sum(1 for _ in papers_dir().glob("*.pdf")) - len(pending)
+        for i, pdf in enumerate(pending, 1):
+            job.step("Backfilling summaries", pdf.stem, i, len(pending))
+            try:
+                meta = prefetch_references(extract_metadata(pdf))
+                md = summaries_dir() / f"{pdf.stem}.md"
+                with writing():
+                    # Saved, renamed or deleted while it was being looked up.
+                    if md.exists() or not pdf.exists():
+                        continue
+                    write_bytes(md, render_summary(pdf.stem, pdf, meta=meta).encode("utf-8"))
+                new_slugs.append(pdf.stem)
+                _kick_enrichment(pdf.stem)
+            except SaveRefused:
+                busy += 1
+                logger.warning("scan_save_refused slug=%s", pdf.stem)
+            except Exception:
+                logger.warning("scan_prefill_failed slug=%s", pdf.stem, exc_info=True)
+        added = sum(1 for r in inbox_processed if r.get("status") == "extracted") + len(new_slugs)
+        # Hands the progress job over to the bridge search, which keeps
+        # reporting into it. When nothing was added there is no job to hand
+        # over, so close it here.
+        if added:
+            _after_import([r["slug"] for r in inbox_processed
+                           if r.get("status") == "extracted" and r.get("slug")] + new_slugs,
+                          job)
+        else:
+            job.finish()
     return jsonify({
         "inbox_processed": inbox_processed,
         "extracted":       new_slugs,
         "skipped":         skipped,
+        # Not read in because another save held the library; the next Scan takes them.
+        "busy":            busy + sum(1 for r in inbox_processed if r.get("status") == "busy"),
         "added":           added,
     })

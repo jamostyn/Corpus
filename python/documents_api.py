@@ -15,6 +15,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+import shutil
 import time
 from pathlib import Path
 
@@ -22,7 +23,9 @@ from flask import Blueprint, abort, jsonify, request, send_file
 
 from _api_common import require_corpus_or_abort
 from _paths import documents_dir
-from highlights_store import clean_highlights, load_highlights, save_highlights
+from highlights_store import load_highlights, save_posted
+from library_lock import writing
+from safe_write import write_json
 
 logger = logging.getLogger("corpus.documents_api")
 
@@ -95,10 +98,14 @@ def add_document():
     doc_id = _new_id(title)
     folder = documents_dir() / doc_id
     folder.mkdir()
-    f.save(str(folder / _PDF))
     meta = {"id": doc_id, "title": title, "filename": Path(f.filename).name,
             "added_at": time.strftime("%Y-%m-%dT%H:%M:%S")}
-    (folder / _META).write_text(json.dumps(meta, indent=2, ensure_ascii=False), encoding="utf-8")
+    try:
+        f.save(str(folder / _PDF))
+        write_json(folder / _META, meta)
+    except OSError:
+        shutil.rmtree(folder, ignore_errors=True)       # made by this request; a half PDF is no document
+        raise
     logger.info("document_added id=%s filename=%s", doc_id, meta["filename"])
     return jsonify(meta), 201
 
@@ -113,9 +120,10 @@ def rename_document(doc_id):
     title = str((request.get_json(silent=True) or {}).get("title") or "").strip()
     if not title:
         return jsonify({"error": "empty_title", "description": "A title can't be empty."}), 400
-    meta = _meta(folder) or {"id": doc_id}
-    meta["title"] = title[:300]
-    (folder / _META).write_text(json.dumps(meta, indent=2, ensure_ascii=False), encoding="utf-8")
+    with writing():
+        meta = _meta(folder) or {"id": doc_id}
+        meta["title"] = title[:300]
+        write_json(folder / _META, meta)
     logger.info("document_renamed id=%s", doc_id)
     return jsonify(meta)
 
@@ -150,10 +158,9 @@ def get_document_highlights(doc_id):
 def save_document_highlights(doc_id):
     require_corpus_or_abort()
     folder = _folder(doc_id)
-    hls = (request.get_json(silent=True) or {}).get("highlights") or []
-    if not isinstance(hls, list):
-        return jsonify({"error": "highlights must be a list"}), 400
-    clean = clean_highlights(hls)
-    save_highlights(folder / _HIGHLIGHTS, clean)
-    logger.info("document_highlights_saved id=%s count=%d", doc_id, len(clean))
-    return jsonify({"ok": True, "count": len(clean)})
+    try:
+        count = save_posted(folder / _HIGHLIGHTS, request.get_json(silent=True) or {})
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    logger.info("document_highlights_saved id=%s count=%d", doc_id, count)
+    return jsonify({"ok": True, "count": count})

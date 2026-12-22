@@ -104,8 +104,7 @@ def fetch_citers(slug):
     # what it adds anyway.
     job = progress.start(f"Finding citers of {slug}", CITER_PHASES)
     if job is None:
-        return jsonify({"error": "busy",
-                        "description": "Another job is running — try again when it finishes."}), 409
+        return jsonify(progress.busy()), 409
     job.step(CITER_PHASES[0], "looking the paper up on OpenAlex")
     try:
         payload = fetch_and_store(
@@ -142,8 +141,7 @@ def fetch_all_citers():
     require_corpus_or_abort()
     job = progress.start("Fetching citers for the corpus", [citers.PHASE])
     if job is None:
-        return jsonify({"error": "busy",
-                        "description": "Another job is running — try again when it finishes."}), 409
+        return jsonify(progress.busy()), 409
 
     def _run():
         try:

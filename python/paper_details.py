@@ -23,11 +23,11 @@ _YEAR_RE = re.compile(r"^\d{4}$")
 
 
 def parse_authors(text: str) -> list[dict]:
-    """`Li, Jianhua; Sun, Yinghao; Deng, Sophia W.` → author entries.
+    """`Roe, Jane; Poe, Sam; Moe, Alex W.` → author entries.
 
     Semicolons separate authors because a comma already separates family
     from given name. Each name goes through `split_display_name`, the
-    same splitter the API mappers use, so "Jianhua Li" works too."""
+    same splitter the API mappers use, so "Jane Roe" works too."""
     out = []
     for raw in (text or "").split(";"):
         family, given = split_display_name(raw.strip())

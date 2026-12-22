@@ -12,7 +12,7 @@ This module owns the one good parser. Every script imports from here.
 Supports:
   - scalar fields:                 `author: Smith, J.`
   - quoted scalars:                `title: "Some title"`
-  - inline lists:                  `projects: [prelims, fnirs]`
+  - inline lists:                  `projects: [reading, methods]`
   - literal block scalars:         `why_cited: |` + indented lines
   - folded block scalars:          `note: >` + indented lines
   - inline `# comments` after `|`/`>` markers

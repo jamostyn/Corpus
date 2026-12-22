@@ -21,15 +21,23 @@ import uuid
 from datetime import datetime, timezone
 from html.parser import HTMLParser
 from pathlib import Path
+from typing import Callable
 
 from flask import Blueprint, abort, jsonify, request
 
 from _api_common import require_corpus_or_abort
 from _paths import notes_dir
+from library_lock import SaveRefused, writing
+from safe_write import write_json
+from slug_migration import relink
 
 logger = logging.getLogger("corpus.notes_api")
 
 notes_bp = Blueprint("notes", __name__)
+
+# Called with the note id after a note is deleted, so data kept for a
+# note elsewhere goes with it. Empty in a shipped build.
+NOTE_DELETED_HOOKS: list[Callable[[str], None]] = []
 
 
 # ---------- Sanitiser allow-lists ------------------------------------
@@ -72,8 +80,7 @@ _NOTE_LINK_DATA_ATTRS = (frozenset(f"data-open-{t}" for t in _NOTE_LINK_ATTRS)
                          | _NOTE_EXTRA_LINK_DATA_ATTRS)
 
 # Slugs and entity keys only ever contain these characters (see
-# entities_api._author_key / _institution_key / _journal_key, and the
-# canonical paper slug). Anything else in a data-open-* value is
+# identity.keys.SAFE_KEY, and the canonical paper slug). Anything else in a data-open-* value is
 # rejected rather than sanitised, because a partially-cleaned
 # identifier would navigate somewhere unintended rather than fail.
 _NOTE_LINK_VALUE_RE = re.compile(r"^[A-Za-z0-9._-]{1,200}$")
@@ -288,12 +295,29 @@ def linked_paper_slugs(body_html: str) -> list[str]:
     return out
 
 
+def write_note(nid: str, data: dict) -> None:
+    """Write a note whole. The caller holds `library_lock.writing()` from its
+    last read of the note: a rename or delete of a paper rewrites notes too."""
+    write_json(notes_dir() / f"{nid}.json", data)
+
+
 def read_note(nid: str) -> dict:
     """The stored note, or a 404."""
     p = notes_dir() / f"{nid}.json"
     if not _NOTE_LINK_VALUE_RE.match(nid or "") or not p.exists():
         abort(404, description="note_missing")
-    return json.loads(p.read_text(encoding="utf-8"))
+    return _parsed(p)
+
+
+def _parsed(p: Path) -> dict:
+    """The note in `p`; one that can't be read is refused, never saved over."""
+    try:
+        data = json.loads(p.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        data = None
+    if not isinstance(data, dict):
+        raise SaveRefused("note_unreadable", f"The note's file (notes/{p.name}) can't be read. It was left as it is.")
+    return data
 
 
 # ---------- Endpoints -----------------------------------------------
@@ -323,8 +347,8 @@ def create_note():
         "created_at": now,
         "updated_at": now,
     }
-    (notes_dir() / f"{nid}.json").write_text(
-        json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+    with writing():
+        write_note(nid, data)
     logger.info("note_created id=%s title=%r", nid, data["title"])
     return jsonify(data)
 
@@ -338,11 +362,15 @@ def get_note(nid):
 @notes_bp.route("/api/note/<nid>", methods=["PUT"])
 def update_note(nid):
     require_corpus_or_abort()
+    with writing():
+        return _update_note(nid, request.get_json(silent=True) or {})
+
+
+def _update_note(nid: str, payload: dict):
     p = notes_dir() / f"{nid}.json"
     if not p.exists():
         abort(404, description="note_missing")
-    existing = json.loads(p.read_text(encoding="utf-8"))
-    payload = request.get_json(silent=True) or {}
+    existing = _parsed(p)
     # Stale-write guard. Reported 2026-09-28: edits in a popped-out note
     # appeared not to save. They did save — then the main
     # window, re-showing the note from its copy of 30 minutes earlier,
@@ -352,20 +380,25 @@ def update_note(nid):
     # rather than overwrite. `force` is the editor's explicit "keep mine".
     # A counter, not updated_at: that has one-second resolution, and two
     # windows can both save inside one second.
+    # Renaming or deleting a linked paper raises the revision as well: this
+    # window's text would put the old links back, onto another paper.
     current = int(existing.get("revision") or 0)
     base = payload.get("base_revision")
     if base is not None and not payload.get("force") and int(base) != current:
         logger.warning("note_update_refused_stale id=%s base=%s current=%d", nid, base, current)
         return jsonify({"error": "stale",
-                        "description": "This note changed in another window since it was opened here.",
+                        "description": "This note changed since it was opened here: in another window, or "
+                                       "because a paper it links to was renamed or deleted.",
                         "current": existing}), 409
     if "title" in payload:
         existing["title"] = (payload["title"] or "").strip() or "Untitled note"
     if "body_html" in payload:
-        existing["body_html"] = _sanitize_note_html(payload["body_html"] or "")
+        body = _sanitize_note_html(payload["body_html"] or "")
+        # "Keep mine" keeps the words; links still follow papers renamed since.
+        existing["body_html"] = body if base is None else relink(p, body, int(base))
     existing["updated_at"] = _iso_now()
     existing["revision"] = current + 1
-    p.write_text(json.dumps(existing, indent=2, ensure_ascii=False), encoding="utf-8")
+    write_note(nid, existing)
     logger.info("note_updated id=%s title=%r body_len=%d rev=%d",
                 nid, existing["title"], len(existing["body_html"]), existing["revision"])
     return jsonify(existing)
@@ -375,8 +408,15 @@ def update_note(nid):
 def delete_note(nid):
     require_corpus_or_abort()
     p = notes_dir() / f"{nid}.json"
-    if not p.exists():
-        abort(404, description="note_missing")
-    p.unlink()
+    with writing():
+        if not p.exists():
+            abort(404, description="note_missing")
+        p.unlink()
+    for hook in NOTE_DELETED_HOOKS:
+        try:
+            hook(nid)
+        except Exception:
+            # The note is gone either way; what it kept elsewhere is left.
+            logger.warning("note_delete_hook_failed id=%s", nid, exc_info=True)
     logger.info("note_deleted id=%s", nid)
     return jsonify({"ok": True, "id": nid})

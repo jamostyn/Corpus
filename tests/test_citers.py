@@ -113,7 +113,7 @@ def test_the_paper_is_never_listed_as_its_own_citer(client, corpus_dir, stub_ope
 
 
 def test_the_elsewhere_list_is_paged(client, corpus_dir, stub_openalex):
-    """Catches shipping every citer to the panel at once — PRISMA has
+    """Catches shipping every citer to the panel at once — the largest paper has
     ~105k, which would freeze the pane."""
     _summary(corpus_dir, "target-2020", "10.1/target")
     stub_openalex["pages"] = [[_work(f"W{i}", f"10.9/{i}") for i in range(120)]]
@@ -271,20 +271,20 @@ def test_backfill_batches_lookups_and_skips_what_is_stored(corpus_dir, client, m
 
 def test_citers_stored_for_a_different_doi_are_fetched_again(corpus_dir, client, monkeypatch):
     """Catches treating "a file exists" as "this paper's citers are
-    stored". Taatgen 2013 first resolved to its supplement DOI; after a
+    stored". A paper first resolved to its supplement DOI; after a
     re-extract fixed the DOI, the supplement's citer list (moved along
     with the slug) was skipped as already done."""
     import citers
-    _summary(corpus_dir, "taatgen-2013", "10.1037/a0033138")
+    _summary(corpus_dir, "smith-2013", "10.1037/a0033138")
     (corpus_dir / "citers").mkdir(exist_ok=True)
-    (corpus_dir / "citers" / "taatgen-2013.json").write_text(json.dumps({
-        "version": citers.CITERS_VERSION, "slug": "taatgen-2013",
+    (corpus_dir / "citers" / "smith-2013.json").write_text(json.dumps({
+        "version": citers.CITERS_VERSION, "slug": "smith-2013",
         "doi": "10.1037/a0033138.supp", "fields": citers.FIELDS, "rows": [],
         "complete": True}))
     looked_up = []
     monkeypatch.setattr(openalex_client, "openalex_works_by",
                         lambda field, values, select: (looked_up.extend(values) or [], 0))
-    counts = citers.backfill(["taatgen-2013"])
+    counts = citers.backfill(["smith-2013"])
     assert looked_up == ["10.1037/a0033138"], "a store for another DOI was trusted"
     assert counts["skipped"] == 0
 

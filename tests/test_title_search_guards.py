@@ -156,7 +156,7 @@ def test_a_title_whose_last_line_is_set_smaller_keeps_it(tmp_path):
 
 def test_a_title_line_ending_in_a_hyphen_takes_the_next_line(tmp_path):
     """Catches a title broken at "Information-" searched as two half
-    titles (blanco-2017's accepted manuscript, 2026-11-11), in both the
+    titles (a real accepted manuscript, 2026-11-11), in both the
     font-size path and the uniform-font line scan, and the join adding a
     space inside "Information-Integration"."""
     first, second = ("Transcranial Infrared Laser Stimulation Improves Rule-Based, but not Information-",

@@ -86,12 +86,23 @@ a = Analysis(
         'crossref_client', 'openalex_client', 'semanticscholar_client',
         'oa_enrichment', 'window_fallback', 'window_min',
         'prefill_summary', 'extract_metadata', 'extract_references',
+        'extract_references_pdf',
+        # Shared parts copied in by tools/sync_shared.py (python/workspace_shared/)
+        'workspace_shared', 'workspace_shared.paper_doi', 'workspace_shared.paper_pdf_meta',
+        'workspace_shared.paper_refs', 'workspace_shared.paper_links', 'workspace_shared.paper_http',
+        'workspace_shared.paper_crossref', 'workspace_shared.paper_openalex', 'workspace_shared.paper_semanticscholar',
 
         # ----- Blueprint modules -----
         # server.py `import config_api` etc. — usually auto-detected,
         # listed here for safety since they live outside a package.
         'config_api', 'entities_api', 'extract_api',
-        'notes_api', 'papers_api',
+        'notes_api', 'papers_api', 'library_refresh_api', 'affiliation_repair', 'library_lock',
+        'record_versions', 'record_lookup', 'record_refresh', 'checked_write',
+        'safe_write', 'paper_ids', 'open_pdfs', 'certificates', 'lookup_web', 'certifi',
+        # Who is the same author / institution / journal (package).
+        'identity', 'identity.authors', 'identity.choices', 'identity.ids',
+        'identity.index', 'identity.institutions', 'identity.journals',
+        'identity.keys', 'identity.names', 'identity.people',
 
         # ----- Updater -----
         # The launcher imports the first two only behind a command-line flag.

@@ -52,7 +52,7 @@ def test_an_unknown_theme_is_refused_and_not_stored(client):
 
 
 def test_every_colour_token_has_a_dark_value_and_both_dark_blocks_agree():
-    """Catches (a) a new colour variable with a light value only — it
+    """Catches (a) a new color variable with a light value only — it
     stays light on a dark page — and (b) the pinned-dark block and the
     follow-the-system block drifting apart, so "Dark" and "Match system"
     on a dark Mac look different."""
@@ -67,7 +67,7 @@ def test_every_colour_token_has_a_dark_value_and_both_dark_blocks_agree():
 
 
 def test_no_new_hard_coded_colours_outside_the_theme_blocks():
-    """Catches a rule written with a literal colour (e.g. `color: #333`),
+    """Catches a rule written with a literal color (e.g. `color: #333`),
     or `background: white`, which ignores the theme and turns unreadable
     in dark mode. Shadows,
     the modal backdrop and the flash animation work on both and are
@@ -80,7 +80,7 @@ def test_no_new_hard_coded_colours_outside_the_theme_blocks():
                          r"|var\(--accent, #4c1d95\)|color: #fff;")
     body = allowed.sub("", body)
     found = re.findall(r"#[0-9a-fA-F]{3,8}\b|rgba?\([^)]*\)", body)
-    # Named colours too: `background: white` on the Sort by controls
+    # Named colors too: `background: white` on the Sort by controls
     # survived the first dark-mode pass because only #hex / rgb() were
     # checked, and showed as white boxes with unreadable text.
     named = re.findall(r"(?:color|background|border[\w-]*|outline)\s*:[^;{}]*?"

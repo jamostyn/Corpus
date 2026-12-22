@@ -44,27 +44,28 @@ window.NoteWorkspace = (function () {
    *
    *  The panel is an editor — highlights save from it — so a paper must
    *  not be open here AND in its own window or another note's panel.
-   *  Only launcher.py sees every window, so it decides. Outside pywebview
-   *  (the browser dev fallback) there is no shared authority, and this
-   *  answers "ok": best-effort there, enforced in the app. */
+   *  Only launcher.py sees every window, so it decides; in a browser its
+   *  own locks do (open-pdfs.js). */
   async function _claim(itemKey) {
     const key = _noteKey();
     if (!key || !(window.pywebview && window.pywebview.api &&
-                  window.pywebview.api.set_panel_paper)) return "ok";
+                  window.pywebview.api.set_panel_paper)) return OpenPdfs.tabClaim("panel", itemKey, 300);
     // Literal `window.pywebview.api.<method>` form: the bridge contract
     // test finds calls by it.
     try { return await window.pywebview.api.set_panel_paper(key, itemKey || null); }
     catch (_) { return "ok"; }
   }
 
-  /** The PDF URL and panel title for a paper or a document. */
+  /** The PDF URL and panel title for a paper or a document. A paper's URL
+   *  comes from the server when it is opened: it carries the paper's id,
+   *  without which its highlights can't be saved (save-guard.js). */
   function _pdfFor(kind, id) {
     if (kind === "document") {
       const row = (state.documents || []).find(d => d.id === id);
       return { url: `/document/${encodeURIComponent(id)}/pdf`, label: (row && row.title) || id };
     }
     const row = (state.papers || []).find(p => p.slug === id);
-    return { url: "/pdf/" + id,
+    return { url: null,
              label: (row && row.title && row.title !== "unknown") ? row.title : id };
   }
 
@@ -91,32 +92,57 @@ window.NoteWorkspace = (function () {
     // Reload only when the paper actually changes — re-assigning src
     // for the same slug would throw away scroll position and any
     // in-progress highlight.
-    if (state.panelSlug !== itemKey) {
+    if (state.panelSlug !== itemKey || state.panelElsewhere) {
+      await SaveGuard.settleIn(body);      // a highlight made a moment ago in the PDF before this one
       const verdict = await _claim(itemKey);
+      if (verdict !== "ok") await _claim(null);
+      await SaveGuard.settleIn(body);      // and one made while the main window let go of the next
       if (verdict !== "ok") {
-        body.innerHTML = `
-          <div class="pdf-detached-placeholder">
-            <p>This paper is already open in another window.</p>
-            <p class="nw-busy-hint">Close it there to open it here.</p>
-          </div>`;
-        _setTabs(false);
+        // The panel's info tab still works; only the PDF is elsewhere.
+        state.panelSlug = itemKey;
+        state.panelElsewhere = true;
+        state.panelTab = "pdf";
+        const where = { other_copy: "copy", other_tab: "tab", unsaved: "main" }[verdict] || "window";
+        body.innerHTML = _panesHtml(OpenPdfs.placeholderHtml(itemKey, where));
+        _setTabs(kind === "paper");
+        if (verdict === "unsaved") OpenPdfs.notMoved(itemKey);
+        if (verdict === "busy") OpenPdfs.raise(itemKey, highlightId);
         return;
       }
+      state.panelElsewhere = false;
       // Claimed the new paper; the launcher released the old one for us
       // (a note key holds at most one slug).
       // Holds the "<kind>:<id>" key, not a bare slug: the panel shows
       // documents too, and a paper slug can equal a document id.
       state.panelSlug = itemKey;
       state.panelTab = "pdf";
-      body.innerHTML =
-        `<div class="nw-panel-pane" id="nw-pane-pdf">` +
-          `<iframe class="pdf-viewer" src="${escAttr(pdfViewerSrc(url))}"></iframe>` +
-        `</div>` +
-        `<div class="nw-panel-pane nw-info" id="nw-pane-info" hidden></div>`;
+      let src = url;
+      if (!src) {
+        body.innerHTML = `<p class="nw-panel-empty">Loading…</p>`;
+        try {
+          src = (await api(`/api/paper/${encodeURIComponent(id)}/highlights`)).pdf_url;
+        } catch (_) { /* said below */ }
+        if (state.panelSlug !== itemKey) return;      // the panel moved on meanwhile
+        if (!src) {
+          body.innerHTML = `<p class="nw-panel-empty">This paper's PDF could not be opened.</p>`;
+          _setTabs(false);
+          _claim(null);
+          state.panelSlug = null;                     // so the next click tries again
+          return;
+        }
+      }
+      body.innerHTML = _panesHtml(
+        `<iframe class="pdf-viewer" data-pdf-key="${escAttr(itemKey)}" ` +
+        `src="${escAttr(pdfViewerSrc(src, { page: OpenPdfs.takePage(itemKey) }))}"></iframe>`);
       // Paper info exists for papers only — a document has none to show.
       _setTabs(kind === "paper");
     }
     if (highlightId) { _showTab("pdf"); _scrollWhenReady(highlightId); }
+  }
+
+  function _panesHtml(pdf) {
+    return `<div class="nw-panel-pane" id="nw-pane-pdf">${pdf}</div>` +
+           `<div class="nw-panel-pane nw-info" id="nw-pane-info" hidden></div>`;
   }
 
   // ---------- Info / PDF switch ------------------------------------
@@ -199,7 +225,16 @@ window.NoteWorkspace = (function () {
     setTimeout(() => _scrollWhenReady(highlightId, left - 1), 400);
   }
 
-  function closePanel() {
+  /** Close the panel. What was marked a moment ago is saved first; when that
+   *  fails the panel stays, and the bar in it says why. */
+  async function closePanel() {
+    const frame = _panelIframe();
+    if (frame && !(await SaveGuard.settle(frame))) return;
+    dropPdf();
+  }
+
+  /** The panel goes, without asking the viewer: it is saved, or gone. */
+  function dropPdf() {
     const ws = document.getElementById("note-workspace");
     const panel = document.getElementById("nw-panel");
     const split = document.getElementById("nw-split");
@@ -212,13 +247,14 @@ window.NoteWorkspace = (function () {
     // Release the paper so it can be opened elsewhere again.
     if (state.panelSlug) _claim(null);
     state.panelSlug = null;
+    state.panelElsewhere = false;
   }
 
   /** Arm highlight-pick mode: the next highlight clicked in the panel
    *  is returned to `onPicked({kind, slug, id, page})`. */
   let _onPicked = null;
   function pickHighlight(onPicked) {
-    if (!state.panelSlug) {
+    if (!state.panelSlug || state.panelElsewhere) {
       toast("open a paper or document in the panel first", "err");
       return;
     }
@@ -353,7 +389,7 @@ window.NoteWorkspace = (function () {
                document.getElementById("nw-split"));
   }
 
-  return { showPdf, closePanel, postToPanel, pickHighlight, cancelPick,
+  return { showPdf, closePanel, dropPdf, postToPanel, pickHighlight, cancelPick,
            _received, splitPercent, splitLimits, _wireSplit,
            SPLIT_MIN, SPLIT_MAX, SPLIT_DEFAULT };
 })();

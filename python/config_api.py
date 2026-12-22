@@ -24,12 +24,14 @@ from __future__ import annotations
 import json
 import logging
 import os
+import time
 from pathlib import Path
 
 from flask import Blueprint, current_app, jsonify, request
 
 from _paths import ensure_corpus_layout, is_corpus_source_tree, set_corpus_root
 from _version import __version__
+from safe_write import write_bytes
 
 logger = logging.getLogger("corpus.config_api")
 
@@ -64,10 +66,20 @@ def _load_json_config() -> dict:
         return {}
 
 
+def _readable_config() -> bool:
+    try:
+        return isinstance(json.loads(CONFIG_PATH.read_text()), dict)
+    except (OSError, ValueError):
+        return False
+
+
 def _save_json_config(cfg: dict) -> None:
     try:
         CONFIG_DIR.mkdir(exist_ok=True)
-        CONFIG_PATH.write_text(json.dumps(cfg, indent=2))
+        if CONFIG_PATH.exists() and not _readable_config():
+            # It was read as empty; what it held may still be saved by hand.
+            os.replace(CONFIG_PATH, CONFIG_PATH.with_name(f"{CONFIG_PATH.name}.damaged-{int(time.time())}"))
+        write_bytes(CONFIG_PATH, json.dumps(cfg, indent=2).encode("ascii"))
         logger.info("config_saved path=%s keys=%s",
                     CONFIG_PATH, sorted(cfg.keys()))
     except Exception:
@@ -220,6 +232,11 @@ def set_config():
                         "code, not a corpus. Pick or create a separate "
                         "folder for your papers."),
                 }), 400
+        if corpus != (cfg.get("corpus_dir") or ""):
+            from library_refresh_api import refresh_running
+            if refresh_running():
+                return jsonify({"ok": False, "error": "refresh_running",
+                                "description": "Stop the refresh before changing the library folder."}), 409
         cfg["corpus_dir"] = corpus
     if "mailto" in data:
         cfg["mailto"] = (data["mailto"] or "").strip()

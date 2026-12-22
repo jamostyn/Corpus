@@ -16,7 +16,9 @@ async function loadInstitutionDetail(key) {
   pane.hidden = false;
   pane.innerHTML = `<p>Loading…</p>`;
   try {
-    state.institutionDetail = await api(`/api/institution/${encodeURIComponent(key)}`);
+    const got = await api(`/api/institution/${encodeURIComponent(key)}`);
+    if (EntityDetail.showChoice(pane, "institution", got)) return;
+    state.institutionDetail = got;
     renderInstitutionDetail();
   } catch (e) {
     pane.innerHTML = `<p class="err">failed to load: ${escHtml(e.message)}</p>`;
@@ -134,6 +136,7 @@ function renderInstitutionDetail() {
     ["Associated concepts",     null,                     null,                         (enr.x_concepts || []).length > 0, "inst.row.concepts"],
   ];
   pane.innerHTML = EntityDetail.render({
+    sameness: { kind: "institution", rec: i },
     h1:       i.name,
     subtitle: [Countries.name(i.country_code), i.type].filter(Boolean).map(escHtml).join(" · "),
     metaRows: rows,

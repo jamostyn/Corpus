@@ -22,8 +22,8 @@ test("a document highlight links to the document", () => {
 
 test("a paper highlight still links to the paper", () => {
   // Catches the new branch swallowing the old case.
-  const html = sandbox._highlightLinkHtml("paper", "pan-2025-1", "h9", "q");
-  assert.match(html, /data-open-paper="pan-2025-1"/);
+  const html = sandbox._highlightLinkHtml("paper", "doe-2025-1", "h9", "q");
+  assert.match(html, /data-open-paper="doe-2025-1"/);
   assert.doesNotMatch(html, /data-open-document/);
 });
 
@@ -35,15 +35,15 @@ const PAPER = {
   linkLabel: (r) => `${r.title} (${r.year})`,
   linkText: (r) => r.slug,
 };
-const ROW = { slug: "pan-2025-1", title: "Individual differences in fluid intelligence", year: "2025" };
+const ROW = { slug: "doe-2025-1", title: "A history of harbour charts", year: "2025" };
 
 test("a paper link says the slug, its picker row the title", () => {
   // Catches the inserted text falling back to the row label (the old
   // behaviour), or the row label turning into the slug too.
   const [x] = sandbox._pickerItems(PAPER, [ROW]);
-  assert.equal(x.id, "pan-2025-1");
-  assert.equal(x.text, "pan-2025-1");
-  assert.equal(x.label, "Individual differences in fluid intelligence (2025)");
+  assert.equal(x.id, "doe-2025-1");
+  assert.equal(x.text, "doe-2025-1");
+  assert.equal(x.label, "A history of harbour charts (2025)");
 });
 
 test("a type without linkText inserts its label", () => {
@@ -57,11 +57,11 @@ test("a type without linkText inserts its label", () => {
 // quote (2026-11-12).
 test("a highlight link says slug and page", () => {
   // Catches the label going back to the quote, or dropping the page.
-  assert.equal(sandbox._highlightLinkLabel("pan-2025-1", 4), "pan-2025-1, p. 4");
+  assert.equal(sandbox._highlightLinkLabel("doe-2025-1", 4), "doe-2025-1, p. 4");
 });
 
 test("a highlight with no page says the slug alone", () => {
   // Catches "p. undefined" / "p. 0" when the viewer sends no page.
-  assert.equal(sandbox._highlightLinkLabel("pan-2025-1", undefined), "pan-2025-1");
-  assert.equal(sandbox._highlightLinkLabel("pan-2025-1", 0), "pan-2025-1");
+  assert.equal(sandbox._highlightLinkLabel("doe-2025-1", undefined), "doe-2025-1");
+  assert.equal(sandbox._highlightLinkLabel("doe-2025-1", 0), "doe-2025-1");
 });

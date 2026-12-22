@@ -170,7 +170,7 @@ def citers_dir() -> Path:
     """Every known citer of each paper, fetched from OpenAlex on demand.
 
     One file per paper (`<slug>.json`). Sized 2026-09-22: the most-cited
-    paper in a real library (PRISMA 2020) has ~105k citers; DOIs alone are
+    paper measured has ~105k citers; DOIs alone are
     ~3 MB and the stored rows carry titles too.
 
     A sidecar, never frontmatter, for two reasons: re-extract drops

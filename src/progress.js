@@ -63,7 +63,8 @@ window.Progress = (function () {
   function render(p) {
     const el = _el();
     if (!el) return;
-    if (!p || !p.active) { el.hidden = true; el.innerHTML = ""; return; }
+    // Refreshing papers has a bar of its own, with Stop (library-refresh.js).
+    if (!p || !p.active || p.job === "Refreshing papers") { el.hidden = true; el.innerHTML = ""; return; }
 
     el.hidden = false;
     if (p.error) {

@@ -55,6 +55,11 @@ _job: dict | None = None
 LINGER_SECONDS = 20
 
 
+# The one job the person can stop (library_refresh_api.py); it has its own
+# bar, so src/progress.js leaves it out by this name.
+REFRESH_JOB = "Refreshing papers"
+
+
 def _now() -> float:
     return time.monotonic()
 
@@ -197,6 +202,16 @@ def snapshot() -> dict:
         "finished": j["done"],
         "error": j["error"],
     }
+
+
+def busy() -> dict:
+    """The 409 body for a request refused because a job is running."""
+    job = snapshot().get("job", "")
+    if job == REFRESH_JOB:
+        text = "Corpus is refreshing papers. Try again when it finishes, or click Stop."
+    else:
+        text = "Another job is running" + (f" ({job})" if job else "") + ". Try again when it finishes."
+    return {"error": "busy", "description": text}
 
 
 def reset() -> None:

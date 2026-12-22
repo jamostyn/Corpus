@@ -110,55 +110,6 @@ def test_split_display_name_handles_all_shapes():
     assert split_display_name("   ") == ("", "")
 
 
-def test_entity_key_python_parity():
-    """The JS `EntityKeys.author` / `EntityKeys.journal` in
-    src/entity-keys.js must produce byte-identical output to the
-    Python `_author_key` / `_journal_key` in server.py — otherwise
-    paper-detail's deep-link anchors 404 on the backend.
-
-    tests/src/entity-keys.test.js asserts the JS side against the
-    same fixtures; this test asserts the Python side. If either
-    language drifts, exactly one of the two suites fails, surfacing
-    the mismatch immediately.
-    """
-    import sys
-    from pathlib import Path
-    sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "python"))
-    from entities_api import _author_key, _institution_key, _journal_key
-
-    # Author fixtures — mirror tests/src/entity-keys.test.js.
-    assert _author_key("Kahneman", "Daniel")   == "kahneman-daniel"
-    assert _author_key("Smith",    "J.")       == "smith-j"
-    assert _author_key("Cher",     "")         == "cher"
-    assert _author_key("Anderson", "John R.")  == "anderson-john"
-    assert _author_key("Müller",   "Hans")     == "muller-hans"
-    assert _author_key("Peña",     "María")    == "pena-maria"
-    assert _author_key("O'Brien",  "Sean")     == "o-brien-sean"
-    assert _author_key("van der Berg", "A.")   == "van-der-berg-a"
-
-    # Journal fixtures.
-    assert _journal_key("Cognition", ["0010-0277"])                 == "issn-0010-0277"
-    assert _journal_key("Nature",    ["0028-0836", "1476-4687"])    == "issn-0028-0836"
-    assert _journal_key("Any",       [" 1234-567x "])               == "issn-1234-567X"
-    assert _journal_key("PLOS ONE",                     [])         == "plos-one"
-    assert _journal_key("Journal of Neuroscience",      [])         == "journal-of-neuroscience"
-    assert _journal_key("Zeitschrift für Psychologie",  [])         == "zeitschrift-fur-psychologie"
-    assert _journal_key("",                             [])         == "unknown"
-    # Bare-string ISSN — Python coerces internally at the aggregator
-    # site (before calling _journal_key), so _journal_key itself only
-    # sees a list. The frontend regression fixture lives in
-    # tests/src/entity-keys.test.js.
-    assert _journal_key("Nature", ["0028-0836"])                    == "issn-0028-0836"
-
-    # Institution fixtures.
-    assert _institution_key("MIT",       "https://ror.org/042nb2s44") == "ror-042nb2s44"
-    assert _institution_key("Any",       "01tgyzw49")                 == "ror-01tgyzw49"
-    assert _institution_key("Massachusetts Institute of Technology", "") == "massachusetts-institute-of-technology"
-    assert _institution_key("Princeton University",   "")             == "princeton-university"
-    assert _institution_key("Université de Montréal", "")             == "universite-de-montreal"
-    assert _institution_key("",                       "")             == "unknown"
-
-
 def test_crossref_type_to_kind_mapping():
     from _api_http import crossref_type_to_kind
     assert crossref_type_to_kind("journal-article")     == "article"

@@ -16,7 +16,9 @@ async function loadJournalDetail(key) {
   pane.hidden = false;
   pane.innerHTML = `<p>Loading…</p>`;
   try {
-    state.journalDetail = await api(`/api/journal/${encodeURIComponent(key)}`);
+    const got = await api(`/api/journal/${encodeURIComponent(key)}`);
+    if (EntityDetail.showChoice(pane, "journal", got)) return;
+    state.journalDetail = got;
     renderJournalDetail();
   } catch (e) {
     pane.innerHTML = `<p class="err">failed to load: ${escHtml(e.message)}</p>`;
@@ -131,6 +133,7 @@ function renderJournalDetail() {
     ["Crossref member ID",       "SKIP",                                null,                                    null,                                  "coverage.row.crossref_member"],
   ];
   pane.innerHTML = EntityDetail.render({
+    sameness: { kind: "journal", rec: j },
     h1: j.name,
     subtitle: [j.host_organization, j.venue_type || j.ss_venue_type, j.year_range]
                 .filter(Boolean).map(escHtml).join(" · "),

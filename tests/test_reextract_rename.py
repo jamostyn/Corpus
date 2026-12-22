@@ -1,9 +1,9 @@
 """Re-extract must never strand a paper's highlights, projects or links.
 
-2026-09-21, 16:18:46: Re-extract on `pan-2025-1`
-resolved a canonical slug of `pan-2025` and renamed the PDF and
+2026-09-21, 16:18:46: Re-extract on `doe-2025-1`
+resolved a canonical slug of `doe-2025` and renamed the PDF and
 summary — only. 177 highlights, its project membership and every note
-link stayed keyed to `pan-2025-1`, and the note workspace reported
+link stayed keyed to `doe-2025-1`, and the note workspace reported
 "none of the pdfs are loading here". The data was repaired by hand.
 
 These tests drive the real route with metadata extraction stubbed, so
@@ -41,26 +41,26 @@ def _seed(corpus_dir, slug):
     (corpus_dir / "highlights" / f"{slug}.json").write_text(json.dumps({"highlights": [{"id": "h1"}]}))
     (corpus_dir / "pdf_refs" / f"{slug}.json").write_text("{}")
     (corpus_dir / "projects" / "p1.json").write_text(json.dumps({
-        "id": "p1", "title": "Prelims", "members": {"paper": [slug, "other-2020"], "note": []}}))
+        "id": "p1", "title": "Reading List", "members": {"paper": [slug, "other-2020"], "note": []}}))
     (corpus_dir / "notes" / "n1.json").write_text(json.dumps({
         "id": "n1", "title": "N",
         "body_html": f'<a data-open-paper="{slug}">x</a> <a data-open-paper="{slug}-9">y</a>'}))
 
 
 def test_a_suffix_only_difference_never_renames(client, corpus_dir, stub_extract):
-    """Catches re-introducing the rename that orphaned pan-2025-1.
+    """Catches re-introducing the rename that orphaned doe-2025-1.
 
     The canonical slug differs only by the collision suffix. Dropping it
     is cosmetic, and it changed the identity of a paper with 177
     highlights and a live note linking to it."""
-    _seed(corpus_dir, "pan-2025-1")
-    stub_extract["canon"] = "pan-2025"
-    r = client.post("/api/paper/pan-2025-1/re-extract")
+    _seed(corpus_dir, "doe-2025-1")
+    stub_extract["canon"] = "doe-2025"
+    r = client.post("/api/paper/doe-2025-1/re-extract")
     assert r.status_code == 200
     assert r.get_json()["renamed"] is False
-    assert (corpus_dir / "papers" / "pan-2025-1.pdf").exists()
-    assert not (corpus_dir / "papers" / "pan-2025.pdf").exists()
-    assert (corpus_dir / "highlights" / "pan-2025-1.json").exists()
+    assert (corpus_dir / "papers" / "doe-2025-1.pdf").exists()
+    assert not (corpus_dir / "papers" / "doe-2025.pdf").exists()
+    assert (corpus_dir / "highlights" / "doe-2025-1.json").exists()
 
 
 def test_a_real_rename_carries_every_slug_keyed_store(client, corpus_dir, stub_extract):
@@ -91,7 +91,7 @@ def test_note_links_to_a_longer_slug_are_left_alone(client, corpus_dir, stub_ext
     """Catches a prefix match in the note rewrite.
 
     Renaming `unknown-2020` must not touch a link to `unknown-2020-9` —
-    the same shape as `pan-2025` versus `pan-2025-1`."""
+    the same shape as `doe-2025` versus `doe-2025-1`."""
     _seed(corpus_dir, "unknown-2020")
     stub_extract["canon"] = "smith-2020"
     client.post("/api/paper/unknown-2020/re-extract")
