@@ -36,7 +36,9 @@ def _js(name: str) -> str:
 # ---------- the launcher's paper lock (behaviour) ----------
 
 @pytest.fixture
-def bridge():
+def bridge(corpus_dir):
+    """As in a start of the app: a library of its own, or on Windows the PDFs
+    a former test's launcher still holds would be "open in another copy"."""
     # Loaded by path, the same way test_bridge_contract.py does: launcher.py
     # is not importable as a module from the tests package.
     import importlib.util
@@ -234,7 +236,54 @@ def test_closing_a_window_frees_what_it_had(bridge, windows):
     assert bridge.set_panel_paper("note:b", PAN) == "ok"
 
 
-def test_a_renamed_paper_stays_open_in_one_place(bridge, windows):
+@pytest.fixture
+def windows_locks(monkeypatch):
+    """Windows' rule for file locks, on any system: a lock belongs to the open
+    file, not the program, and a byte is locked once, also for its owner."""
+    import errno
+    import os
+    import sys
+    import types
+
+    import open_pdfs
+    if sys.platform == "win32":
+        return
+    held = {}
+
+    def locking(fd, mode, count):
+        st, refused = os.fstat(fd), PermissionError(errno.EACCES, "Permission denied")
+        at = (st.st_ino, os.lseek(fd, 0, os.SEEK_CUR))
+        if mode == "unlock":
+            if held.get(at) != fd:
+                raise refused
+            del held[at]
+        elif held.setdefault(at, None) is not None:
+            raise refused
+        else:
+            held[at] = fd
+    monkeypatch.setitem(sys.modules, "msvcrt",
+                        types.SimpleNamespace(LK_NBLCK="lock", LK_UNLCK="unlock", locking=locking))
+    monkeypatch.setattr(open_pdfs, "sys", types.SimpleNamespace(platform="win32"))
+
+
+def test_two_names_for_the_same_pdf_are_one_lock(corpus_dir, windows_locks):
+    """Catches a copied PDF (same size and time) said to be open in another running copy because this one has
+    its twin open, and closing one of the two freeing the other."""
+    import os
+
+    import open_pdfs
+    for name in ("doe-2025", "doe-2025-1"):
+        (corpus_dir / "papers" / f"{name}.pdf").write_bytes(b"%PDF-1.4 pan")
+        os.utime(corpus_dir / "papers" / f"{name}.pdf", ns=(10**18, 10**18))
+    mine, other = open_pdfs.OpenPdfs(), open_pdfs.OpenPdfs()
+    assert mine.take("paper:doe-2025") and mine.take("paper:doe-2025-1")
+    mine.keep_only({"paper:doe-2025-1"})
+    assert not other.take("paper:doe-2025")
+    mine.keep_only(())
+    assert other.take("paper:doe-2025")
+
+
+def test_a_renamed_paper_stays_open_in_one_place(bridge, windows, windows_locks):
     """Catches a rename or renumbering freeing the new name (the PDF would open twice), and a deleted
     paper's window blocking the next paper that takes over its name."""
     bridge.open_detached(PAN, "http://x", "t")

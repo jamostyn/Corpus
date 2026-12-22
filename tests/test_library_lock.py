@@ -5,8 +5,10 @@ the real routes, on an invented library. Lookups are stubbed.
 """
 from __future__ import annotations
 
+import errno
 import io
 import json
+import os
 import subprocess
 import sys
 import threading
@@ -60,8 +62,8 @@ def title(p):
 
 
 def files(lib):
-    """Every library file and its bytes."""
-    return {str(p.relative_to(lib)): p.read_bytes() for d in ("papers", "summaries", "inbox", "trash", "projects", "notes", "highlights")
+    """Every library file ("inbox/new.pdf", on Windows too) and its bytes."""
+    return {p.relative_to(lib).as_posix(): p.read_bytes() for d in ("papers", "summaries", "inbox", "trash", "projects", "notes", "highlights")
             for p in (lib / d).rglob("*") if p.is_file()}
 
 
@@ -313,6 +315,37 @@ def test_every_writer_waits_then_says_so_and_changes_nothing(client, corpus_dir,
         assert files(corpus_dir) != before
 
 
+@pytest.mark.parametrize("name", list(WRITERS))
+def test_a_file_held_for_a_moment_is_waited_for(client, corpus_dir, monkeypatch, name):
+    """Mistake caught: a save, an import or a refresh that fails on Windows
+    because a virus scanner still had the file it just wrote."""
+    import safe_write
+    paper(corpus_dir)
+    note_and_project(corpus_dir, "smith-2020")
+    (corpus_dir / "inbox" / "waiting.pdf").write_bytes(b"%PDF-1.4 waiting")
+    if name in ("add", "scan"):                  # a paper the library does not have
+        import extract_metadata as em
+        monkeypatch.setattr(em, "extract_metadata", lambda pdf: smiths(year="1999", doi="10.1/new"))
+    monkeypatch.setattr(safe_write, "PATIENCE_S", 2.0)
+    held = set()
+    for call in ("rename", "replace"):
+        def once(a, b, real=getattr(os, call)):
+            if str(a) not in held:
+                held.add(str(a))
+                raise PermissionError(errno.EACCES, "used by another program")
+            return real(a, b)
+        monkeypatch.setattr(os, call, once)
+    r = WRITERS[name](corpus_dir)
+    body = r.get_json()
+    assert r.status_code == 200 and (held or name in ("note delete", "project delete"))
+    if name == "refresh":
+        assert body["result"]["failed"] == [] and body["behind"] == 0
+    elif name == "scan":
+        assert [r["status"] for r in body["inbox_processed"]] == ["extracted"]
+    elif name == "add":
+        assert body["added"] == 1, body
+
+
 OTHER_COPY = """
 import sys, threading
 sys.path[:0] = {path!r}
@@ -348,8 +381,6 @@ def test_a_second_running_copy_waits_too(client, corpus_dir, monkeypatch):
 
 def test_a_folder_that_cannot_lock_files_still_saves(client, corpus_dir, monkeypatch):
     """Mistake caught: every save refused on a network drive without file locks."""
-    import errno
-
     def refuse(f):
         raise OSError(errno.ENOTSUP, "not supported")
     monkeypatch.setattr(library_lock, "_try_lock", refuse)

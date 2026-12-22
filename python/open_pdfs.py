@@ -7,6 +7,11 @@ nothing is ever left locked and the file itself says nothing. The byte comes
 from the PDF's id (paper_ids), not its name: a rename while it is open changes
 nothing. A folder that can't lock files (some network drives) goes without.
 
+Two names can stand for one byte (a copied PDF of the same size and time).
+Windows refuses a second lock on a byte even to the program that has it, and
+a Mac frees the byte at the first unlock, so a byte is locked once, and freed
+when the last PDF that uses it is closed.
+
 Only for other running copies. Which of this copy's own windows shows a PDF is
 the launcher's business.
 """
@@ -69,10 +74,11 @@ class OpenPdfs:
             if key in self._held:
                 return True
             byte = _byte_of(key)
-            try:
-                _lock(self._fd, byte)
-            except OSError as exc:
-                return exc.errno not in _TAKEN
+            if byte not in self._held.values():
+                try:
+                    _lock(self._fd, byte)
+                except OSError as exc:
+                    return exc.errno not in _TAKEN
             self._held[key] = byte
             return True
 
@@ -80,11 +86,13 @@ class OpenPdfs:
         """Free every PDF that is not in `keys`."""
         with self._guard:
             for key in [k for k in self._held if k not in keys]:
+                byte = self._held.pop(key)
+                if byte in self._held.values():
+                    continue
                 try:
-                    _unlock(self._fd, self._held[key])
+                    _unlock(self._fd, byte)
                 except OSError:
                     pass
-                del self._held[key]
 
     def renamed(self, old: str, new: str) -> None:
         with self._guard:

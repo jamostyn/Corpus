@@ -61,7 +61,7 @@ def write(lib, slug, meta, body="Notes the person wrote.\n"):
     d = lib / "summaries"
     d.mkdir(parents=True, exist_ok=True)
     p = d / f"{slug}.md"
-    p.write_text(old_text(slug, meta) + "\n" + body, encoding="utf-8")
+    p.write_bytes((old_text(slug, meta) + "\n" + body).encode("utf-8"))     # text mode would write CRLF on Windows
     return p
 
 
